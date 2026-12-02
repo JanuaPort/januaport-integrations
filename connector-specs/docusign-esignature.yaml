@@ -1,12 +1,13 @@
 # DocuSign eSignature (REST v2.1) für EIN Konto — Umschlagstatus verfolgen,
 # Umschläge, Empfänger und Vorlagen lesen, einen Umschlag aus einer Vorlage
-# senden (Stufe 1, gebaut, live belegt am 30.11.2026).
+# senden (Stufe 1, gebaut, live belegt am 30.11.2026; 2.0.0 am 02.12.2026).
 #
 # API:        https://developers.docusign.com/docs/esign-rest-api/reference/
 # Doku:       Statusänderungen  envelopes/envelopes/liststatuschanges
 #             Umschlag          envelopes/envelopes/get
 #             Empfänger         envelopes/enveloperecipients/list
 #             Vorlagen          templates/templates/list
+#             Vorlagenfelder    templates/templaterecipients/list (include_tabs=true)
 #             Senden            envelopes/envelopes/create
 #             Grenzen           https://developers.docusign.com/docs/esign-rest-api/esign101/rules-and-limits/
 #             JWT-Grant         https://developers.docusign.com/platform/auth/jwt-get-token/
@@ -32,10 +33,27 @@
 # Umschlag höchstens eine Statusabfrage je 15 Minuten — Agenten verfolgen den
 # Status deshalb über list_envelopes_changed mit from_date.
 #
-# Schnitt v1: vier Lesewerkzeuge und send_from_template. Nicht in v1: Dokumente
+# Schnitt: fünf Lesewerkzeuge und send_from_template (ab 2.0.0 mit get_template_fields
+# und fünf Textfeld-Paaren). Nicht in v1: Dokumente
 # herunterladen (binär), Umschläge mit eigenen Dokumenten, Connect-Webhooks und
 # das Stornieren (`PUT /envelopes/{id}` mit status voided): Das Format kennt
 # keine PUT-Werkzeuge (docs/connector-spec.md, Schreibende Tools).
+#
+# get_template_fields: `GET /templates/{templateId}/recipients?include_tabs=true`
+# (Referenz templates/templaterecipients/list: Pfad, Parameter `include_tabs` und die
+# Antwort-Schlüssel signers und carbonCopies, je mit roleName und routingOrder, sind dort
+# belegt). Die Form `signers[].tabs.textTabs[].tabLabel/required` folgt dem gemeinsamen
+# Tabs-Objekt der eSignature-API; live in der Developer-Sandbox bestätigt am 02.12.2026.
+# Die Projektion lässt Name und E-Mail der Vorlagen-Empfänger bewusst weg.
+#
+# Felder beim Senden: `templateRoles[].tabs.textTabs[]` mit tabLabel und value
+# (Referenz envelopes/envelopes/create: „This property enables the tab values to be
+# specified for matching to tabs in the template.“). Was DocuSign mit einem Label tut, das
+# in der Vorlage fehlt, nennt die Referenz NICHT; die Beschreibung behauptet dazu nichts.
+# Es sind nur Textfelder; andere Feldarten bleiben außerhalb. Ein Paar mit nur einem
+# der beiden Teile lehnt das Format nicht ab (Listeneinträge ohne Konstante gehen auch
+# teilweise gesetzt hinaus, docs/connector-spec.md „Weggelassene Werte“); die
+# Beschreibung sagt deshalb „set label and value together“.
 #
 # send_from_template versendet sofort eine Mail an den Unterzeichner. Es ist ein
 # Schreibwerkzeug mit tool-genauem Recht, Kernsatz, Satz B und einem
@@ -44,14 +62,16 @@
 # Developer-Sandbox, danach wird der Umschlag in der DocuSign-Oberfläche
 # storniert.
 #
-# Datenschutz: signer_email und signer_name stehen in redact_params. Empfänger-
+# Datenschutz: signer_email, signer_name und field1_value bis field5_value (freie Werte,
+# oft personenbezogen) stehen in redact_params; die Labels bleiben Klartext. Empfänger-
 # listen zeigen Name, E-Mail, Rolle, Status und Zeitstempel; nie Zugangscodes,
 # Notizen, Absender oder Dokument-URIs (Positivlisten in jeder Projektion).
 name: docusign-esignature
-version: "1.0.0"
+version: "2.0.0"
 description: >
   DocuSign eSignature for one account: track envelope status changes, read an
-  envelope, its recipients and the templates, and send an envelope from a template.
+  envelope, its recipients and the templates, read the text fields of a template,
+  and send an envelope from a template, optionally filling text fields.
 base_url: https://demo.docusign.net/restapi/v2.1/accounts/00000000-0000-0000-0000-000000000000
 auth:
   type: oauth2_jwt_bearer
@@ -69,7 +89,14 @@ auth:
     subject: "00000000-0000-0000-0000-000000000000"
 timeout: 30s
 min_interval: 1200ms
-redact_params: [signer_email, signer_name]
+redact_params:
+  - signer_email
+  - signer_name
+  - field1_value
+  - field2_value
+  - field3_value
+  - field4_value
+  - field5_value
 tools:
   - name: list_envelopes_changed
     description: >
@@ -152,8 +179,8 @@ tools:
   - name: list_templates
     description: >
       Lists the templates of the account with templateId, name, description,
-      creation and last change. send_from_template needs the templateId and a
-      role name defined in the template.
+      creation and last change. send_from_template needs the templateId; role
+      names and field labels: get_template_fields.
     check: true
     params:
       - name: search_text
@@ -174,12 +201,43 @@ tools:
       {resultSetSize: resultSetSize, totalSetSize: totalSetSize,
        envelopeTemplates: envelopeTemplates[].{templateId: templateId, name: name, description: description,
        created: created, lastModified: lastModified}}
+  - name: get_template_fields
+    description: >
+      Returns the roles of one template and the text fields of each role. Per
+      signer role it gives role_name (roleName, the value send_from_template
+      takes as role_name), routingOrder and the textTabs with tabLabel and
+      required; carbon copies come with roleName and routingOrder. The tabLabel
+      values are the labels that field1_label to field5_label of
+      send_from_template fill. Only text fields (textTabs) are shown; other
+      field types are not listed. Names and addresses of the template recipients
+      are not part of the result.
+    params:
+      - name: template_id
+        description: Required. The templateId from list_templates.
+        type: string
+        required: true
+    request:
+      method: GET
+      path: /templates/{template_id}/recipients
+      query:
+        - name: include_tabs
+          value: "true"
+    response: >
+      {signers: signers[].{roleName: roleName, routingOrder: routingOrder,
+       textTabs: tabs.textTabs[].{tabLabel: tabLabel, required: required}},
+       carbonCopies: carbonCopies[].{roleName: roleName, routingOrder: routingOrder}}
   - name: send_from_template
     description: >
       Creates an envelope from one template and sends it right away to one
       signer: DocuSign emails the signer at the given address. The signer takes
-      the role role_name of the template (see list_templates). On success the
-      result is the envelopeId and status "sent". The call is not idempotent: a
+      the role role_name of the template. Optionally it fills up to five text
+      fields of that role: pass field1_label with field1_value up to
+      field5_label with field5_value, and set label and value together. Call
+      get_template_fields for the template first and take role_name and the
+      field labels exactly from its result. DocuSign fills
+      the text fields of the template role whose label matches. Only text
+      fields can be filled; other field types stay as the template defines
+      them. On success the result is the envelopeId and status "sent". The call is not idempotent: a
       repeated call sends a second envelope, so after an unclear result look at
       list_envelopes_changed first.
       This is a WRITE action. It is annotated as such, so your client may ask the user; JanuaPort itself never asks. It needs the tool-exact permission "docusign-esignature:send_from_template"; a connector-wide scope does not grant it.
@@ -200,9 +258,39 @@ tools:
         type: string
         required: true
       - name: role_name
-        description: Required. The role of the template the signer fills, e.g. "Kunde".
+        description: Required. The role of the template the signer fills, e.g. "Kunde". Take it from get_template_fields.
         type: string
         required: true
+      - name: field1_label
+        description: Optional. Label of a text field of the role, exactly as get_template_fields shows it. Use together with field1_value.
+        type: string
+      - name: field1_value
+        description: Optional. Text for the field with label field1_label. Use together with field1_label.
+        type: string
+      - name: field2_label
+        description: Optional. Label of a text field of the role, exactly as get_template_fields shows it. Use together with field2_value.
+        type: string
+      - name: field2_value
+        description: Optional. Text for the field with label field2_label. Use together with field2_label.
+        type: string
+      - name: field3_label
+        description: Optional. Label of a text field of the role, exactly as get_template_fields shows it. Use together with field3_value.
+        type: string
+      - name: field3_value
+        description: Optional. Text for the field with label field3_label. Use together with field3_label.
+        type: string
+      - name: field4_label
+        description: Optional. Label of a text field of the role, exactly as get_template_fields shows it. Use together with field4_value.
+        type: string
+      - name: field4_value
+        description: Optional. Text for the field with label field4_label. Use together with field4_label.
+        type: string
+      - name: field5_label
+        description: Optional. Label of a text field of the role, exactly as get_template_fields shows it. Use together with field5_value.
+        type: string
+      - name: field5_value
+        description: Optional. Text for the field with label field5_label. Use together with field5_label.
+        type: string
     request:
       method: POST
       path: /envelopes
@@ -213,5 +301,17 @@ tools:
           - email: "{signer_email}"
             name: "{signer_name}"
             roleName: "{role_name}"
+            tabs:
+              textTabs:
+                - tabLabel: "{field1_label}"
+                  value: "{field1_value}"
+                - tabLabel: "{field2_label}"
+                  value: "{field2_value}"
+                - tabLabel: "{field3_label}"
+                  value: "{field3_value}"
+                - tabLabel: "{field4_label}"
+                  value: "{field4_value}"
+                - tabLabel: "{field5_label}"
+                  value: "{field5_value}"
         status: sent
     response: "{envelopeId: envelopeId, status: status, statusDateTime: statusDateTime, uri: uri}"
