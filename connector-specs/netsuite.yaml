@@ -1,0 +1,195 @@
+# Oracle NetSuite über SuiteTalk REST — SuiteQL und Datensätze lesen (Stufe 1,
+# gebaut, UNGETESTET: es gibt keine kostenlose NetSuite-Sandbox; der Live-Beleg
+# folgt mit dem ersten Kundenkonto).
+#
+# API:        https://<account>.suitetalk.api.netsuite.com/services/rest
+# Doku:       SuiteQL über REST
+#             https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_157909186990.html
+#             Datensatz lesen, Feldauswahl
+#             https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_1545141500.html
+#             Unterlisten erweitern (expandSubResources)
+#             https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_1545141947.html
+#             Fehlerformat
+#             https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_156570709583.html
+#             OAuth 2.0 Client Credentials (M2M)
+#             https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/section_162790605110.html
+# Anleitung:  connector-specs/netsuite/einrichtung.md (Features, Rolle,
+#             Integration Record, Zertifikat, Mapping, Certificate ID)
+#
+# ⚠️ DIESE DATEI IST EINE VORLAGE. Platzhalter:
+#   * Host von base_url und token_url (`123456.suitetalk.api.netsuite.example`):
+#     bei der Aktivierung den Host des Kontos einsetzen, beide gleich (Sandbox:
+#     `<account>-sb1.suitetalk.api.netsuite.com`).
+#   * client_id = Consumer Key des Integration Record (Null-GUID).
+#   * auth.jwt.key_id = Certificate ID aus „OAuth 2.0 Client Credentials Setup"
+#     (Null-GUID). Die Aktivierung setzt sie nicht: Datei anpassen und mit
+#     `jnpt connector add --file` laden; der Platzhalter-Wächter weist die
+#     unveränderte Vorlage ab.
+# Der private Schlüssel steht NIE hier, sondern nur im Vault unter "netsuite".
+#
+# Anmeldung: Client-Credentials-Grant mit signierter client_assertion (PS256,
+# kid = Certificate ID, scope = rest_webservices); TBA ist für neue
+# Integrationen ab 2027.1 gesperrt. Die Rechtegrenze ist die NetSuite-Rolle der
+# Integration.
+#
+# Schnitt v1: nur lesen. NetSuite antwortet beim Anlegen mit 204 ohne Body (die
+# ID steht nur im Location-Header), deshalb gibt es kein Schreibwerkzeug.
+# suiteql_query ist ein lesender POST: SuiteQL kennt nur SELECT, und der Body
+# beginnt fest mit "SELECT " (Laderegel S1(b), kein nacktes Freitext-Blatt).
+# Kein check-Werkzeug: Die Probe läuft parameterlos, und jedes Werkzeug braucht
+# einen Pflichtparameter.
+#
+# Gleichzeitigkeit: je Konto 5 bis 20 parallele Anfragen, darüber 429.
+#
+# Datenschutz: query steht in redact_params (SuiteQL kann Namen und Adressen als
+# Filterwerte tragen). Die Datensatz-Projektionen sind Positivlisten ohne
+# Adressen, Notizen, Kreditlimit und Vertriebsmitarbeiter; die Zeilen einer
+# SuiteQL-Abfrage bestimmt die Abfrage selbst.
+name: netsuite
+version: "1.0.0"
+description: >
+  Oracle NetSuite (SuiteTalk REST), read-only: SuiteQL queries and single
+  customer, sales order and invoice records.
+base_url: https://123456.suitetalk.api.netsuite.example/services/rest
+auth:
+  type: oauth2_jwt_bearer
+  header: Authorization
+  template: "Bearer {{credential}}"
+  credential: netsuite
+  token_url: https://123456.suitetalk.api.netsuite.example/services/rest/auth/oauth2/v1/token
+  client_id: "00000000-0000-0000-0000-000000000000"
+  scopes: [rest_webservices]
+  jwt:
+    form: client_assertion
+    alg: PS256
+    key_id: "00000000-0000-0000-0000-000000000000"
+timeout: 30s
+min_interval: 200ms
+redact_params: [query]
+tools:
+  - name: suiteql_query
+    description: >
+      Runs one SuiteQL query (read-only) and returns the rows. Pass the query
+      without the leading SELECT keyword, e.g. "id, companyname FROM customer
+      WHERE isinactive = 'F'": JanuaPort adds "SELECT " in front. Rows come back
+      in items, together with count, hasMore, offset and totalResults. Page with
+      limit (1 to 1000 rows) and offset (a multiple of limit); when hasMore is
+      true, call again with offset plus limit. What a query can read is set by
+      the NetSuite role of the integration.
+    params:
+      - name: query
+        description: >
+          Required. The SuiteQL query after the SELECT keyword, e.g.
+          "tranid, trandate FROM transaction WHERE type = 'SalesOrd'".
+        type: string
+        required: true
+      - name: limit
+        description: Optional. Rows per page, 1 to 1000.
+        type: integer
+      - name: offset
+        description: Optional. Index of the first row, 0 or a multiple of limit.
+        type: integer
+    headers:
+      Prefer: transient
+    request:
+      method: POST
+      path: /query/v1/suiteql
+      read_via_post: true
+      encoding: json
+      query:
+        - name: limit
+          value: "{limit}"
+        - name: offset
+          value: "{offset}"
+      body_json:
+        q: "SELECT {query}"
+    response: "{count: count, hasMore: hasMore, offset: offset, totalResults: totalResults, items: items}"
+  - name: get_customer
+    description: >
+      Returns one customer record by its internal ID: entityId, company name,
+      person flag, inactive flag, email, phone, subsidiary, currency, terms and
+      dates. fields narrows the record to named fields.
+    params:
+      - name: customer_id
+        description: Required. Internal ID of the customer, e.g. "107".
+        type: string
+        required: true
+      - name: fields
+        description: Optional. Comma-separated field names, e.g. "companyName,email".
+        type: string
+      - name: expand_sub_resources
+        description: Optional. true expands sublists into the record.
+        type: boolean
+    request:
+      method: GET
+      path: /record/v1/customer/{customer_id}
+      query:
+        - name: fields
+          value: "{fields}"
+        - name: expandSubResources
+          value: "{expand_sub_resources}"
+    response: >
+      {id: id, entityId: entityId, companyName: companyName, isPerson: isPerson, isInactive: isInactive,
+       email: email, phone: phone, subsidiary: subsidiary.refName, currency: currency.refName,
+       terms: terms.refName, dateCreated: dateCreated, lastModifiedDate: lastModifiedDate}
+  - name: get_sales_order
+    description: >
+      Returns one sales order by its internal ID: number, date, status,
+      customer, currency, amounts and memo. With expand_sub_resources true the
+      result also lists the lines (item, quantity, rate, amount, description).
+    params:
+      - name: sales_order_id
+        description: Required. Internal ID of the sales order, e.g. "1042".
+        type: string
+        required: true
+      - name: fields
+        description: Optional. Comma-separated field names, e.g. "tranId,total".
+        type: string
+      - name: expand_sub_resources
+        description: Optional. true includes the lines of the order.
+        type: boolean
+    request:
+      method: GET
+      path: /record/v1/salesOrder/{sales_order_id}
+      query:
+        - name: fields
+          value: "{fields}"
+        - name: expandSubResources
+          value: "{expand_sub_resources}"
+    response: >
+      {id: id, tranId: tranId, tranDate: tranDate, status: status.refName, customer: entity.refName,
+       customerId: entity.id, currency: currency.refName, subtotal: subtotal, total: total,
+       otherRefNum: otherRefNum, memo: memo, lastModifiedDate: lastModifiedDate,
+       lines: item.items[].{line: line, item: item.refName, quantity: quantity, rate: rate, amount: amount,
+       description: description}}
+  - name: get_invoice
+    description: >
+      Returns one invoice by its internal ID: number, date, due date, status,
+      customer, currency, amounts, the remaining amount and the source order.
+      With expand_sub_resources true the result also lists the lines.
+    params:
+      - name: invoice_id
+        description: Required. Internal ID of the invoice, e.g. "2077".
+        type: string
+        required: true
+      - name: fields
+        description: Optional. Comma-separated field names, e.g. "tranId,amountRemaining".
+        type: string
+      - name: expand_sub_resources
+        description: Optional. true includes the lines of the invoice.
+        type: boolean
+    request:
+      method: GET
+      path: /record/v1/invoice/{invoice_id}
+      query:
+        - name: fields
+          value: "{fields}"
+        - name: expandSubResources
+          value: "{expand_sub_resources}"
+    response: >
+      {id: id, tranId: tranId, tranDate: tranDate, dueDate: dueDate, status: status.refName,
+       customer: entity.refName, customerId: entity.id, currency: currency.refName, subtotal: subtotal,
+       total: total, amountRemaining: amountRemaining, createdFrom: createdFrom.refName,
+       lastModifiedDate: lastModifiedDate,
+       lines: item.items[].{line: line, item: item.refName, quantity: quantity, rate: rate, amount: amount,
+       description: description}}

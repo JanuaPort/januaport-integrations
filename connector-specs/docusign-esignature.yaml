@@ -1,0 +1,217 @@
+# DocuSign eSignature (REST v2.1) für EIN Konto — Umschlagstatus verfolgen,
+# Umschläge, Empfänger und Vorlagen lesen, einen Umschlag aus einer Vorlage
+# senden (Stufe 1, gebaut, synthetisch geprüft; Live-Abnahme offen).
+#
+# API:        https://developers.docusign.com/docs/esign-rest-api/reference/
+# Doku:       Statusänderungen  envelopes/envelopes/liststatuschanges
+#             Umschlag          envelopes/envelopes/get
+#             Empfänger         envelopes/enveloperecipients/list
+#             Vorlagen          templates/templates/list
+#             Senden            envelopes/envelopes/create
+#             Grenzen           https://developers.docusign.com/docs/esign-rest-api/esign101/rules-and-limits/
+#             JWT-Grant         https://developers.docusign.com/platform/auth/jwt-get-token/
+# Anleitung:  connector-specs/docusign-esignature/einrichtung.md
+#             (Integration Key, RSA-Schlüssel, technischer Nutzer, Zustimmung,
+#             Sandbox → Produktion)
+#
+# ⚠️ DIESE DATEI IST EINE VORLAGE (Sandbox). Drei Null-GUIDs sind Platzhalter:
+#   * die Konto-ID im Pfad-Prefix der base_url (die Konto-ID ist
+#     nie ein Parameter),
+#   * client_id = der Integration Key,
+#   * auth.jwt.subject = die User-GUID des technischen Nutzers.
+# Für Produktion kommen Host und Konto-ID aus `GET /oauth/userinfo` (Feld
+# `base_uri` und `account_id`): base_url wird `<base_uri>/restapi/v2.1/accounts/<account_id>`,
+# token_url `https://account.docusign.com/oauth/token`. Der private Schlüssel steht NIE hier,
+# sondern nur im Vault unter dem Namen "docusign-esignature".
+#
+# Anmeldung: JWT-Bearer-Grant (RFC 7523) mit RS256, aud = Hostname des
+# Token-Endpunkts, scope = "signature impersonation". Ohne die einmalige
+# Zustimmung des Nutzers antwortet DocuSign mit consent_required.
+#
+# Grenzen: 3.000 Aufrufe je Stunde und Konto (daher min_interval 1200ms) und je
+# Umschlag höchstens eine Statusabfrage je 15 Minuten — Agenten verfolgen den
+# Status deshalb über list_envelopes_changed mit from_date.
+#
+# Schnitt v1: vier Lesewerkzeuge und send_from_template. Nicht in v1: Dokumente
+# herunterladen (binär), Umschläge mit eigenen Dokumenten, Connect-Webhooks und
+# das Stornieren (`PUT /envelopes/{id}` mit status voided): Das Format kennt
+# keine PUT-Werkzeuge (docs/connector-spec.md, Schreibende Tools).
+#
+# send_from_template versendet sofort eine Mail an den Unterzeichner. Es ist ein
+# Schreibwerkzeug mit tool-genauem Recht, Kernsatz, Satz B und einem
+# Tagesdeckel von 20 Versuchen. DocuSign kennt keinen Trockenlauf (Charter
+# A6.8): Der Probelauf ist ein Versand an eine eigene Adresse in der
+# Developer-Sandbox, danach wird der Umschlag in der DocuSign-Oberfläche
+# storniert.
+#
+# Datenschutz: signer_email und signer_name stehen in redact_params. Empfänger-
+# listen zeigen Name, E-Mail, Rolle, Status und Zeitstempel; nie Zugangscodes,
+# Notizen, Absender oder Dokument-URIs (Positivlisten in jeder Projektion).
+name: docusign-esignature
+version: "1.0.0"
+description: >
+  DocuSign eSignature for one account: track envelope status changes, read an
+  envelope, its recipients and the templates, and send an envelope from a template.
+base_url: https://demo.docusign.net/restapi/v2.1/accounts/00000000-0000-0000-0000-000000000000
+auth:
+  type: oauth2_jwt_bearer
+  header: Authorization
+  template: "Bearer {{credential}}"
+  # Vault-Name des privaten RSA-Schlüssels (PEM) der App (Integration Key).
+  credential: docusign-esignature
+  token_url: https://account-d.docusign.com/oauth/token
+  client_id: "00000000-0000-0000-0000-000000000000"
+  scopes: [signature, impersonation]
+  jwt:
+    form: grant
+    alg: RS256
+    audience: host
+    subject: "00000000-0000-0000-0000-000000000000"
+timeout: 30s
+min_interval: 1200ms
+redact_params: [signer_email, signer_name]
+tools:
+  - name: list_envelopes_changed
+    description: >
+      Lists the envelopes whose status changed since from_date, newest state
+      first, with status and the time of each step (sent, delivered, completed,
+      declined, voided). This is the way to follow envelope status: keep the time
+      of your last call and pass it as from_date next time. DocuSign allows only
+      one status request per envelope every 15 minutes, so this list replaces
+      repeated get_envelope calls. Returns resultSetSize, totalSetSize, endPosition
+      and nextUri; at most count envelopes per call.
+    params:
+      - name: from_date
+        description: >
+          Required. Start of the period as ISO 8601 date and time in UTC, e.g.
+          "2026-11-20T00:00:00Z".
+        type: string
+        required: true
+      - name: status
+        description: Optional. Only envelopes currently in this status.
+        type: string
+        enum: [created, sent, delivered, completed, declined, voided]
+      - name: count
+        description: Optional. Number of envelopes per call, 1 to 100.
+        type: integer
+    request:
+      method: GET
+      path: /envelopes
+      query:
+        - name: from_date
+          value: "{from_date}"
+        - name: status
+          value: "{status}"
+        - name: count
+          value: "{count}"
+    response: >
+      {resultSetSize: resultSetSize, totalSetSize: totalSetSize, endPosition: endPosition, nextUri: nextUri,
+       envelopes: envelopes[].{envelopeId: envelopeId, status: status, emailSubject: emailSubject,
+       statusChangedDateTime: statusChangedDateTime, sentDateTime: sentDateTime, deliveredDateTime: deliveredDateTime,
+       completedDateTime: completedDateTime, declinedDateTime: declinedDateTime, voidedDateTime: voidedDateTime}}
+  - name: get_envelope
+    description: >
+      Returns one envelope with its status, subject and the time of each step,
+      plus the void reason if it was voided. DocuSign allows one status request
+      per envelope every 15 minutes; to follow many envelopes use
+      list_envelopes_changed.
+    params:
+      - name: envelope_id
+        description: Required. The envelopeId, e.g. from list_envelopes_changed.
+        type: string
+        required: true
+    request:
+      method: GET
+      path: /envelopes/{envelope_id}
+    response: >
+      {envelopeId: envelopeId, status: status, emailSubject: emailSubject, createdDateTime: createdDateTime,
+       sentDateTime: sentDateTime, deliveredDateTime: deliveredDateTime, completedDateTime: completedDateTime,
+       declinedDateTime: declinedDateTime, voidedDateTime: voidedDateTime, voidedReason: voidedReason,
+       statusChangedDateTime: statusChangedDateTime}
+  - name: list_recipients
+    description: >
+      Lists the recipients of one envelope: signers and carbon copies with name,
+      email, role, routing order, status, the time of each step and, for a
+      declined signer, the reason given.
+    params:
+      - name: envelope_id
+        description: Required. The envelopeId of the envelope.
+        type: string
+        required: true
+    request:
+      method: GET
+      path: /envelopes/{envelope_id}/recipients
+    response: >
+      {recipientCount: recipientCount,
+       signers: signers[].{recipientId: recipientId, name: name, email: email, roleName: roleName,
+       routingOrder: routingOrder, status: status, sentDateTime: sentDateTime, deliveredDateTime: deliveredDateTime,
+       signedDateTime: signedDateTime, declinedDateTime: declinedDateTime, declinedReason: declinedReason},
+       carbonCopies: carbonCopies[].{recipientId: recipientId, name: name, email: email, roleName: roleName,
+       routingOrder: routingOrder, status: status, sentDateTime: sentDateTime, deliveredDateTime: deliveredDateTime,
+       declinedReason: declinedReason}}
+  - name: list_templates
+    description: >
+      Lists the templates of the account with templateId, name, description,
+      creation and last change. send_from_template needs the templateId and a
+      role name defined in the template.
+    check: true
+    params:
+      - name: search_text
+        description: Optional. Only templates whose name contains this text.
+        type: string
+      - name: count
+        description: Optional. Number of templates per call.
+        type: integer
+    request:
+      method: GET
+      path: /templates
+      query:
+        - name: search_text
+          value: "{search_text}"
+        - name: count
+          value: "{count}"
+    response: >
+      {resultSetSize: resultSetSize, totalSetSize: totalSetSize,
+       envelopeTemplates: envelopeTemplates[].{templateId: templateId, name: name, description: description,
+       created: created, lastModified: lastModified}}
+  - name: send_from_template
+    description: >
+      Creates an envelope from one template and sends it right away to one
+      signer: DocuSign emails the signer at the given address. The signer takes
+      the role role_name of the template (see list_templates). On success the
+      result is the envelopeId and status "sent". The call is not idempotent: a
+      repeated call sends a second envelope, so after an unclear result look at
+      list_envelopes_changed first.
+      This is a WRITE action. It is annotated as such, so your client may ask the user; JanuaPort itself never asks. It needs the tool-exact permission "docusign-esignature:send_from_template"; a connector-wide scope does not grant it.
+      It runs without a chat question once a human approved this process at setup (use case and AI mandate); the tool-exact permission is the boundary.
+    write: true
+    daily_cap: 20
+    params:
+      - name: template_id
+        description: Required. The templateId from list_templates.
+        type: string
+        required: true
+      - name: signer_name
+        description: Required. Full name of the signer as it appears in the envelope.
+        type: string
+        required: true
+      - name: signer_email
+        description: Required. Email address of the signer; DocuSign sends the envelope there.
+        type: string
+        required: true
+      - name: role_name
+        description: Required. The role of the template the signer fills, e.g. "Kunde".
+        type: string
+        required: true
+    request:
+      method: POST
+      path: /envelopes
+      encoding: json
+      body_json:
+        templateId: "{template_id}"
+        templateRoles:
+          - email: "{signer_email}"
+            name: "{signer_name}"
+            roleName: "{role_name}"
+        status: sent
+    response: "{envelopeId: envelopeId, status: status, statusDateTime: statusDateTime, uri: uri}"

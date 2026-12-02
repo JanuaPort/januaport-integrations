@@ -1,0 +1,304 @@
+# Microsoft Teams EINES Teams über Microsoft Graph (v1.0) — read-only: die
+# Kanäle, die Nachrichten eines Kanals, die Antworten auf eine Nachricht, eine
+# Nachricht. KEIN SCHREIBEN, KEINE CHATS, KEIN LIST_TEAMS.
+#
+# API:        https://graph.microsoft.com
+# Doku:       Kanäle eines Teams auflisten
+#             https://learn.microsoft.com/en-us/graph/api/channel-list?view=graph-rest-1.0
+#             Nachrichten eines Kanals auflisten ($top höchstens 50, KEIN $select)
+#             https://learn.microsoft.com/en-us/graph/api/channel-list-messages?view=graph-rest-1.0
+#             Antworten auf eine Nachricht auflisten ($top höchstens 50)
+#             https://learn.microsoft.com/en-us/graph/api/chatmessage-list-replies?view=graph-rest-1.0
+#             Eine Nachricht holen (keine OData-Parameter)
+#             https://learn.microsoft.com/en-us/graph/api/chatmessage-get?view=graph-rest-1.0
+#             chatMessage-Ressource (Felder)
+#             https://learn.microsoft.com/en-us/graph/api/resources/chatmessage?view=graph-rest-1.0
+#             Ressourcenspezifische Zustimmung (RSC) für Teams
+#             https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent
+#             Berechtigungen
+#             https://learn.microsoft.com/en-us/graph/permissions-reference
+#             App-only-Token (Client-Credentials)
+#             https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow
+# Anleitung:  connector-specs/microsoft-graph-teams/einrichtung.md
+#             (App-Registrierung, Weg A mit RSC und Teams-App-Paket, Weg B
+#             mandantenweit, Credential in den Vault)
+#
+# ⚠️ DIESE DATEI IST EINE VORLAGE. Drei Werte sind mandantenspezifisch und
+# stehen hier als Platzhalter: `token_url` und `client_id` als Null-GUID sowie
+# die TEAM-ID am Ende der `base_url` (ebenfalls Null-GUID). Vor dem Einsatz alle
+# drei ersetzen; die Aktivierung lehnt die Null-GUID ab (Platzhalter-Wächter).
+# Das CLIENT SECRET steht NIE hier, sondern nur im Vault unter
+# "microsoft-graph-teams".
+#
+# ⚠️ EINE INTEGRATION = EIN TEAM. Die Team-ID steht FEST im Pfad-Prefix der
+# `base_url` und ist nie ein Werkzeug-Parameter. Damit
+# begrenzt JanuaPort selbst auf dieses eine Team — unabhängig davon, was die App
+# in Entra darf. Wer ein zweites Team anbinden will, legt eine zweite Integration
+# an. Es gibt bewusst kein `list_teams`: Das wäre der Weg zu allen Teams des
+# Mandanten.
+#
+# ⚠️ BERECHTIGUNG — EHRLICH. Zwei Wege, beide app-only:
+#   Weg A (empfohlen): ressourcenspezifische Zustimmung (RSC). Die Entra-App hat
+#     KEIN Graph-Anwendungsrecht und keinen Admin-Consent dafür. Ein Teams-App-
+#     Paket (Manifest mit `webApplicationInfo.id` = Anwendungs-ID und den RSC-
+#     Rechten `ChannelSettings.Read.Group` und `ChannelMessage.Read.Group`, Typ
+#     Application) wird vom Team-Besitzer NUR im gewünschten Team installiert;
+#     dann gilt das Recht nur dort. Das ist die zweite Grenze neben der Team-ID.
+#   Weg B (Ausweichweg): `Channel.ReadBasic.All` und `ChannelMessage.Read.All`
+#     als Anwendungsrecht mit Admin-Consent. Beide gelten MANDANTENWEIT — jedes
+#     Team, jeder Kanal. Die Team-Grenze zieht dann allein JanuaPort.
+#   Chats ausdrücklich NICHT: `Chat.Read.All` läse jeden privaten Chat des
+#   Mandanten (Datenschutz-Leitplanken). Posten geht app-only nicht
+#   (`ChannelMessage.Send` ist nur delegiert).
+#
+# Das Recht ist GRÖBER als die Werkzeugfläche: Es erlaubt auch Erwähnungen,
+# Reaktionen, eingebettete Inhalte (hostedContents), Absender-Kennungen,
+# Anhang-Inhalte und den Teams-Link. Ausgeschlossen werden diese Felder NICHT per
+# Recht, sondern an drei Stellen in dieser Datei und im Test:
+#   1. Graph kennt auf Nachrichten kein `$select` (laut Doku): Es gibt keine
+#      Möglichkeit, sie gar nicht erst anzufordern, also schneidet die Projektion;
+#   2. JEDE `response` ist eine explizite JMESPath-Whitelist — Graph setzt die
+#      `@odata.*`-Metafelder unabhängig davon, und der Rest einer Nachricht kommt
+#      ungefragt mit;
+#   3. ein Wächter-Test auf Feldebene (Positivliste der Bezeichner und
+#      pfadgenau für `from` und `body`) und ein Projektions-Wächter gegen
+#      Fixtures, die diese Felder enthalten.
+# NIE in der Projektion: from.user.id, from.user.userIdentityType, tenantId,
+# E-Mail-Felder, mentions, reactions, hostedContents, channelIdentity, webUrl,
+# attachments[].content/contentUrl/thumbnailUrl, messageHistory, eventDetail,
+# policyViolation, etag, locale, summary, chatId, `@odata.nextLink`.
+# Vom Absender geht allein der ANZEIGENAME durch (Person oder Anwendung).
+#
+# ⚠️ DER BODY IST FREITEXT. `body.content` kommt gekappt auf 4000 Zeichen
+# (Runen, `[:4000]`) als HTML oder Text durch; Graph liefert HTML, sobald eine
+# Erwähnung drinsteht. Namen, Adressen oder Links, die Menschen in die Nachricht
+# schreiben, filtert die Spec nicht — und der HTML-Text einer Nachricht mit Bild
+# trägt dessen hostedContents-URL im `src`. Das ist Inhalt, kein Feld.
+#
+# ENVELOPE-ABGLEICH gegen die Graph-Doku (die Header stehen in der Spec):
+#   * `Authorization: Bearer <token>` — laut Doku der einzige Pflicht-Header aller
+#     vier Seiten; die Runtime setzt ihn aus `auth.template`, der Token kommt
+#     app-only aus dem Client-Credentials-Fluss der Runtime.
+#   * `Accept: application/json` — statisch deklariert (die Runtime setzt ihn
+#     ohnehin); Graph antwortet JSON.
+#   * Kein `Prefer`: Die Doku kennt nur `Prefer: include-unknown-enum-members`
+#     (macht `systemEventMessage` als messageType sichtbar). Die Spec projiziert
+#     `messageType` nicht, also braucht sie ihn nicht.
+#   * Kein `Content-Type`/`Content-Length` — alle Werkzeuge sind GET ohne Body.
+#
+# PAGING / SORTIERUNG: Die Doku sortiert Kanalnachrichten nach der letzten
+# Änderung der GANZEN Antwortkette (Wurzel und Antworten), nennt aber keine
+# Richtung; für Antworten nennt sie keine Sortierung. `@odata.nextLink` ist eine
+# Voll-URL mit `$skiptoken`, die ein Werkzeug nicht sinnvoll als Parameter
+# annehmen könnte — die Projektion gibt sie NICHT aus. Ehrlich im Text: je Aufruf
+# höchstens `top` (1–50, Graph-Standard 20) Einträge, kein Weiterblättern.
+#
+# ÄNDERUNGEN VERFOLGEN: Graph bietet dafür Abonnements (Change Notifications,
+# https://learn.microsoft.com/en-us/graph/teams-changenotifications-chatmessage), die
+# dieser Connector nicht kennt; er liest nur auf Abruf. Eine Abfragefrequenz nennt
+# keine der gelesenen Herstellerseiten, deshalb steht in den Werkzeugtexten keine.
+#
+# RATE LIMITS: Graph drosselt mit 429 + `Retry-After`. `min_interval: 200ms` ist
+# dieselbe konservative Selbstbremse wie bei Mail und Kalender; JanuaPort
+# wiederholt nicht automatisch. Die Teams-APIs sind seit 25.08.2025 nicht mehr
+# kostenpflichtig (metered API list).
+#
+# BEWUSST NICHT DRIN: kein Schreibwerkzeug · keine Chats (`/chats`) · kein `list_teams` · kein `$expand=replies` (zöge ganze Antwortketten
+# in eine Antwort) · kein `$filter`/`$search`/`$orderby` (auf Kanalnachrichten
+# nicht unterstützt) · kein Auto-Paging · kein `privacy:`-Block und kein `redact_params` (wie Mail, SharePoint und
+# Kalender; die Parameter sind Kennungen und Zahlen).
+
+name: microsoft-graph-teams
+# Fassung dieser Vorlage — siehe demo-erp.yaml für die Bedeutung.
+version: "1.0.0"
+description: >
+  Microsoft Teams of ONE team via Microsoft Graph: read the channels, the
+  messages of a channel, the replies to a message and a single message.
+  Read-only and app-only; no chats, no posting, no mentions or reactions, no
+  sender identifiers.
+# PLATZHALTER (Team-ID) — durch die Team-ID (GUID) des EINEN Teams ersetzen
+# (Teams: „Link zum Team abrufen“, der Wert `groupId`). Die Runtime übernimmt den
+# Pfad-Prefix unverändert; die Aktivierung nimmt nur eine GUID an.
+base_url: https://graph.microsoft.com/v1.0/teams/00000000-0000-0000-0000-000000000000
+
+auth:
+  # App-only (Client-Credentials), wie Mail, Kalender und SharePoint.
+  type: oauth2_client_credentials
+  header: Authorization
+  template: "Bearer {{credential}}"
+  # Vault-Name des CLIENT SECRET (jnpt credential set --name microsoft-graph-teams).
+  # EIGENES Credential und eigene App: ein Secret, das Postfach UND Teams kann,
+  # widerspräche der Least-Privilege-Linie.
+  credential: microsoft-graph-teams
+  # PLATZHALTER — durch die eigene Mandanten-ID ersetzen.
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  # PLATZHALTER — durch die Anwendungs-(Client-)ID der App-Registrierung ersetzen.
+  client_id: "00000000-0000-0000-0000-000000000000"
+  # .default fordert genau das an, was dem Dienstprinzipal zugewiesen ist — bei
+  # Weg A nichts in Entra (das Recht kommt aus der Installation im Team), bei
+  # Weg B die zwei Anwendungsrechte.
+  scopes: ["https://graph.microsoft.com/.default"]
+
+timeout: 30s
+min_interval: 200ms
+
+headers:
+  Accept: application/json
+
+tools:
+  - name: list_channels
+    description: >
+      Lists the channels of the ONE team this integration is bound to: id (pass
+      it to the other tools as channel_id), displayName, description,
+      membershipType (standard, private or shared) and createdDateTime. The team
+      is fixed in the connector configuration — there is no parameter for it,
+      and no other team of the tenant can be reached through this integration.
+      Whether private and shared channels appear depends on how the app was
+      granted access to the team (see the connector guide).
+      It is also the probe call of the operator's connector check. An HTTP 403
+      here means the app has no access to this team (yet) — the sign-in itself
+      worked.
+    # Probe-Aufruf für `jnpt connector check` und `selftest` — parameterlos, weil das
+    # Team fest in der base_url steht; liest nur Kanalnamen, keine Nachrichten.
+    check: true
+    request:
+      method: GET
+      path: /channels
+      query:
+        # Fester $select: `email` ist laut Doku teuer (langsame Antwort) und
+        # `webUrl` ein Teams-Link; beide stehen bewusst nicht drin.
+        - name: "$select"
+          value: "id,displayName,description,membershipType,createdDateTime"
+    response: >-
+      {channels: value[*].{id: id, displayName: displayName,
+      description: description, membershipType: membershipType,
+      createdDateTime: createdDateTime}}
+
+  - name: list_channel_messages
+    description: >
+      Lists the root messages of ONE channel of the team this integration is
+      bound to (replies are not included — list_replies returns them), at most
+      top per call. Returns per message: id (pass it to list_replies or
+      get_message), replyToId (null for a root message), createdDateTime,
+      lastModifiedDateTime, deletedDateTime, subject, importance, from (user:
+      the display name of the sender, or application: the display name of a bot
+      or app; both null for system messages), body (contentType html or text;
+      content cut at 4000 characters) and attachments (name and contentType
+      only).
+      ORDER AND PAGING: Microsoft documents the order as the last modification
+      of the whole reply chain, the root message and its replies together, and
+      names no direction. There is no paging in this connector: a call returns
+      one page of at most top messages (1 to 50, Graph's default is 20), so
+      older messages of a busy channel are out of reach.
+      There are no mentions, reactions, sender ids, links or embedded images in
+      this connector, deliberately. The body is free text and carries whatever
+      people wrote into the message, including names or addresses.
+      FOLLOWING CHANGES: Microsoft offers change notifications (subscriptions)
+      for that; this connector has none and only reads on demand. Channel ids
+      come from list_channels.
+    params:
+      - name: channel_id
+        description: >
+          Required. The channel id from list_channels, of the form
+          "19:…@thread.tacv2". Pass it exactly as it came back — JanuaPort
+          encodes it for the URL itself.
+        type: string
+        required: true
+      - name: top
+        description: >
+          Optional. Page size, 1 to 50; Graph's default is 20 and allows 50 at
+          most.
+        type: integer
+    request:
+      method: GET
+      path: /channels/{channel_id}/messages
+      query:
+        # Auf Nachrichten gibt es laut Doku kein $select; $expand, $filter und
+        # $orderby sind nicht Teil des Schnitts (s. Kopf).
+        - name: "$top"
+          value: "{top}"
+    response: >-
+      {messages: value[*].{id: id, replyToId: replyToId,
+      createdDateTime: createdDateTime, lastModifiedDateTime: lastModifiedDateTime,
+      deletedDateTime: deletedDateTime, subject: subject, importance: importance,
+      from: {user: from.user.displayName, application: from.application.displayName},
+      body: {contentType: body.contentType, content: body.content[:4000]},
+      attachments: attachments[*].{name: name, contentType: contentType}}}
+
+  - name: list_replies
+    description: >
+      Lists the replies to ONE root message of a channel of the team this
+      integration is bound to, at most top per call, with the same fields as
+      list_channel_messages (replyToId carries the id of the root message; body
+      content cut at 4000 characters; no mentions, reactions, sender ids or
+      links). The replies come in the order Graph returns them — Microsoft
+      documents no sort order for them. There is no paging in this connector: a
+      call returns one page of at most top replies (1 to 50), so a very long
+      thread is only read in part.
+      FOLLOWING CHANGES: Microsoft offers change notifications (subscriptions)
+      for that; this connector has none and only reads on demand. Message ids
+      come from list_channel_messages.
+    params:
+      - name: channel_id
+        description: >
+          Required. The channel id from list_channels, passed exactly as it came
+          back.
+        type: string
+        required: true
+      - name: message_id
+        description: >
+          Required. The id of the ROOT message from list_channel_messages (the
+          replyToId of a reply points to it), passed exactly as it came back.
+        type: string
+        required: true
+      - name: top
+        description: >
+          Optional. Page size, 1 to 50; Graph allows 50 at most.
+        type: integer
+    request:
+      method: GET
+      path: /channels/{channel_id}/messages/{message_id}/replies
+      query:
+        - name: "$top"
+          value: "{top}"
+    response: >-
+      {replies: value[*].{id: id, replyToId: replyToId,
+      createdDateTime: createdDateTime, lastModifiedDateTime: lastModifiedDateTime,
+      deletedDateTime: deletedDateTime, subject: subject, importance: importance,
+      from: {user: from.user.displayName, application: from.application.displayName},
+      body: {contentType: body.contentType, content: body.content[:4000]},
+      attachments: attachments[*].{name: name, contentType: contentType}}}
+
+  - name: get_message
+    description: >
+      Returns ONE root message of a channel of the team this integration is
+      bound to by its id (as returned by list_channel_messages), with the same
+      fields as list_channel_messages: id, replyToId, createdDateTime,
+      lastModifiedDateTime, deletedDateTime, subject, importance, from (display
+      name of the sender), body (contentType html or text; content cut at 4000
+      characters) and attachments (name and contentType only). Replies come with
+      list_replies. There are no mentions, reactions, sender ids or links in
+      this connector, deliberately.
+    params:
+      - name: channel_id
+        description: >
+          Required. The channel id from list_channels, passed exactly as it came
+          back.
+        type: string
+        required: true
+      - name: message_id
+        description: >
+          Required. The id of a root message from list_channel_messages, passed
+          exactly as it came back.
+        type: string
+        required: true
+    request:
+      method: GET
+      path: /channels/{channel_id}/messages/{message_id}
+    response: >-
+      {id: id, replyToId: replyToId,
+      createdDateTime: createdDateTime, lastModifiedDateTime: lastModifiedDateTime,
+      deletedDateTime: deletedDateTime, subject: subject, importance: importance,
+      from: {user: from.user.displayName, application: from.application.displayName},
+      body: {contentType: body.contentType, content: body.content[:4000]},
+      attachments: attachments[*].{name: name, contentType: contentType}}
