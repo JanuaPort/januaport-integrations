@@ -2,7 +2,8 @@
 # Aufgaben, Stundenzettel, Verträge und interne Notizen (Chatter) LESEN, Leads
 # ZÄHLEN; Stunden buchen, Aufgabe anlegen, Lead-Stufe setzen, interne Notiz an
 # einer Aufgabe und eine feste Status-Notiz an einem Lead SCHREIBEN (v1-Schnitt, geschnitten gegen
-# eine echte Odoo-19.0-Community-Instanz).
+# eine echte Odoo-19.0-Community-Instanz); Kontakte und Leads anlegen und ändern sowie eine freie
+# Lead-Notiz (5.0.0).
 #
 # API:        POST /json/2/<model>/<method>, JSON-Body mit den Methoden-Parametern
 # Doku:       External JSON-2 API (Envelope, Header, Fehlerobjekt, API-Schlüssel,
@@ -70,13 +71,16 @@
 # SCHREIBEN: Jedes Schreibwerkzeug bildet GENAU EINE ORM-Methode ab. JSON-2
 # kennt keine Transaktionsklammer über mehrere Aufrufe; zusammengesetztes
 # Lesen-dann-Schreiben gibt es hier deshalb nicht. Kein `unlink`, kein
-# `action_*`. Partner und Leads ANLEGEN oder
-# ÄNDERN ist nicht in v1 (DSGVO-/UWG-Pflichtfelder = eigener
-# Nachschnitt). `set_lead_stage` schreibt nur `stage_id` — der Bot darf an
-# crm.lead nichts anderes schreiben (403).
+# `action_*`. Partner und Leads ANLEGEN und ÄNDERN
+# geht seit 5.0.0 (Block „KONTAKTE UND LEADS“), nur über den internen Bot
+# der Integration `odoo-chatter`. `set_lead_stage` schreibt nur `stage_id`: Der
+# Share-Bot darf weiterhin nur `stage_id` an crm.lead schreiben (403 bei allem
+# anderen); der interne Bot darf mehr, aber nur, was die fünf Werkzeuge des
+# Blocks setzen.
 #
-# TAGESDECKEL: `daily_cap: 50` an set_lead_stage und
-# add_lead_note. Der Kern zählt VERSUCHE je Integration und Werkzeug und
+# TAGESDECKEL: `daily_cap: 50` an set_lead_stage,
+# add_lead_note und den fünf Werkzeugen des Blocks „KONTAKTE UND LEADS“. Der
+# Kern zählt VERSUCHE je Integration und Werkzeug und
 # UTC-Tag im Serverprozess: gezählt wird nach der Eingabeprüfung (Schema, enum)
 # und vor dem Request, Upstream-Fehler und Timeouts zählen mit. Der 51. Aufruf
 # endet mit einer festen Absage ohne Request. Der Zähler beginnt beim
@@ -135,6 +139,73 @@
 #     share-Bot vergibt die vier Werkzeuge nicht. Gruppen, Reichweite des
 #     Schlüssels und Kosten: (Produkt-Doku, nicht öffentlich) §3 („Chatter-Bot").
 #
+# KONTAKTE UND LEADS (seit 5.0.0): Fünf Schreibwerkzeuge — create_partner
+# (res.partner/create), update_partner (res.partner/write), create_lead
+# (crm.lead/create), update_lead (crm.lead/write) und add_lead_comment
+# (crm.lead/message_post). Jedes ruft GENAU EINE ORM-Methode auf, mit konstantem
+# Pfad, festen Schlüsseln und fester Feldliste; keine freien Felder, kein
+# `unlink`, kein `action_*`, keine Antwort-Projektion (kein Echo der
+# Personenfelder: create liefert die ID-Liste, write `true`, message_post die ID).
+#   * ABLÖSUNG: Der Satz „kein Werkzeug schreibt `user_id` oder Personenfelder“
+#     ist für diese fünf Werkzeuge seit 5.0.0 abgelöst. Der Satz zu den vier festen Schlüsseln bei
+#     `message_post` gilt weiter: add_lead_comment sendet genau `ids`, `body`,
+#     `message_type: comment` und `subtype_xmlid: mail.mt_note` (kein
+#     `partner_ids`, kein Autor, keine Anhänge, kein Betreff); der Text geht als
+#     reiner Text hinaus, ohne HTML-Aufbau. `add_lead_note` bleibt
+#     unverändert (feste Status-Notiz mit enum).
+#   * NUR in den Token der Integration `odoo-chatter` (interner Bot, Gruppe
+#     `group_jnpt_connector_chatter` mit Lesen, Anlegen und Ändern an
+#     res.partner und crm.lead, ohne Löschen; per Gegenprobe zu prüfen). Der Share-Bot der übrigen Werkzeuge bekommt sie nicht. Ein geleakter
+#     Schlüssel kann außerhalb von JanuaPort anlegen, ändern und archivieren,
+#     nicht löschen; die Grenze liegt in Odoo, nicht nur in dieser Spec.
+#   * DSGVO/UWG: Die Pflichtangaben liegen im
+#     Modul `jnpt_backoffice` als Felder an res.partner:
+#     `jnpt_legal_basis` (enum consent, own_request, legitimate_interest_letter,
+#     existing_customer), `jnpt_data_source`, `jnpt_consent_date` und
+#     `jnpt_consent_proof`. Die Regeln liegen im ORM und gelten deshalb auch über
+#     JSON-2 (Einwilligung ohne Datum wird abgelehnt, mit Werbesperre kein
+#     Outbound). Der Connector baut sie nicht nach; er kann die vier Felder nur
+#     SETZEN (Parameter legal_basis, data_source, consent_date, consent_proof;
+#     sie entfallen, wenn nicht gesetzt — die Vorlage bleibt auf einer Instanz
+#     ohne das Modul nutzbar). Die Werbesperre (`jnpt_marketing_block`) setzt und
+#     löscht die KI nicht. Ob eine Rechtsgrundlage stimmt, prüft JanuaPort
+#     nicht: Der Betreiber ist Verantwortlicher.
+#   * update_partner kennt weder `parent_id` noch `is_company`. In Odoo hängt
+#     der Portalzugriff am commercial_partner_id; ein Ändern-Aufruf, der den
+#     Partner eines Portal-Nutzers unter eine fremde Firma hängt, zeigte diesem
+#     Kunden deren Rechnungen, Angebote und Verträge. Beim Anlegen gibt es den
+#     Effekt nicht (noch kein Portalzugang).
+#   * update_partner kann `email` und `street` eines Bestandskunden ändern
+#     (Rechnungen und Mails gehen dann an die neue Adresse). Kein Verbot, aber
+#     Sichtbarkeit: Der Audit-Eintrag nennt die NAMEN der gesetzten Felder, die
+#     Werte stehen nur als [REDACTED]; die Beschreibung sagt, dass es nur auf
+#     ausdrückliche Anweisung eines Menschen geschieht; `daily_cap: 50`.
+#     Bankverbindung (`bank_ids`), USt-ID (`vat`), Werbesperre, `active` und
+#     `stage_id` stehen in keiner Feldliste (das Modul spiegelt genau diese
+#     Felder als Erlaubnisliste).
+#   * `redact_params` führt zusätzlich email, phone, street, zip, city,
+#     function, website, data_source, consent_proof, contact_name und email_from.
+#     Sichtbar bleiben IDs, legal_basis, consent_date und expected_revenue.
+#   * `legal_basis` prüft die Runtime als enum vor dem Request. `consent_date`
+#     ist ein Textparameter: Das Format kennt keine Datums- oder Musterprüfung
+#     für Parameter; ein falsches Datum lehnt Odoo ab (feste Erklärung), die
+#     Beschreibung nennt YYYY-MM-DD. Ehrliche Grenze (live belegt): Odoo nimmt
+#     auch „2026-12-02 x“ an und speichert das Datum; der Zusatz steht dann
+#     im Klartext im Audit, weil consent_date sichtbar bleibt.
+#   * KONTEXT (auf einer Odoo-19-Instanz gemessen): create_lead und
+#     update_lead senden die Konstante `context: {mail_auto_subscribe_no_notify:
+#     true}` als JSON-2-Body-Schlüssel, bei create neben `vals_list`, bei write
+#     neben `ids` und `vals`; sie ist kein Parameter und bleibt auch ohne
+#     optionale Felder stehen. Ohne sie löst ein `user_id` auf einen anderen
+#     Nutzer `message_notify` aus, und der Chatter-Wächter lehnt den Aufruf
+#     ab. Der Verantwortliche bekommt so keine Zuweisungsmail. Ohne `user_id`
+#     setzt Odoo den Bot selbst als Verantwortlichen; die Beschreibung empfiehlt
+#     `user_id` und `team_id`.
+#   * Ehrliche Grenzen: update_* kann ein Feld nicht leeren (ungesetzt heißt
+#     unverändert), Odoo prüft keine Dubletten (erst search_partners bzw.
+#     search_leads), die Stufe bleibt bei set_lead_stage. Kein Löschen, kein
+#     Archivieren, kein Konvertieren (action_*), keine Anhänge.
+#
 # FEHLER: Odoos Fehlerobjekt trägt im Feld `debug` einen vollständigen
 # Python-Traceback samt Server-Pfaden. Er erreicht den Agenten nicht — die
 # Runtime reicht im Werkzeug-Pfad nur Status und eine feste Erklärung weiter
@@ -181,7 +252,11 @@ name: odoo
 # `major`; add_lead_note trägt den Kernsatz heute.
 # 4.0.1: `redact_params` führt `q` und `name` wieder — eine Erweiterung
 # der Redaktion ist für den Flächen-Wächter ein Fix (PATCH).
-version: "4.0.1"
+# 5.0.0: fünf neue Schreibwerkzeuge (create_partner,
+# update_partner, create_lead, update_lead, add_lead_comment) — DimToolAdded,
+# `major`; alle tragen den Kernsatz und den Tagesdeckel `daily_cap: 50`,
+# `redact_params` wächst um die Personenfelder.
+version: "5.0.0"
 description: >
   Odoo 19 via the JSON-2 API: search contacts, CRM leads and stages, projects,
   tasks, timesheet lines, contracts and employees; read the internal notes of a
@@ -189,8 +264,10 @@ description: >
   count leads by team, stage, source, medium, campaign and creation period;
   log hours, create a task, add an internal note to a task, add a status note
   with a fixed text to a lead (separate integration with an internal Odoo user)
-  and move a lead to another stage. Every search returns at most 50 records per
-  call and pages with offset.
+  and move a lead to another stage; create and change contacts and CRM leads and
+  add a free-text internal note to a lead (separate integration with an internal
+  Odoo user). Every search returns at most 50 records per call and pages with
+  offset.
 # PLATZHALTER — durch die eigene Odoo-Adresse ersetzen (https://…; im selben
 # Docker-Netz auch http://<dienstname>:8069, siehe Anleitung).
 base_url: https://mycompany.example.com
@@ -218,8 +295,12 @@ min_interval: 500ms
 # Freitext, der Personennamen trägt, erscheint im Audit-Log nur als [REDACTED]:
 # die Aufgabenbeschreibung (description), der Text einer Chatter- oder Status-Notiz
 # (body), der Suchtext (q) und der Name einer Aufgabe oder eines Stundenzettels
-# (name). Weitere Parameter zu redigieren ist eine eigene Entscheidung.
-redact_params: [description, body, q, name]
+# (name). Seit 5.0.0 dazu die Personenfelder der Kontakt- und
+# Lead-Werkzeuge: E-Mail, Telefon, Anschrift (street, zip, city), Funktion,
+# Website, Datenquelle, Einwilligungsnachweis, Ansprechpartner und Absender des
+# Leads. Sichtbar bleiben IDs, legal_basis, consent_date und expected_revenue.
+# Weitere Parameter zu redigieren ist eine eigene Entscheidung.
+redact_params: [description, body, q, name, email, phone, street, zip, city, function, website, data_source, consent_proof, contact_name, email_from]
 
 tools:
   - name: check
@@ -831,5 +912,376 @@ tools:
       body_json:
         ids: ["{lead_id}"]
         body: "Status-Notiz (JanuaPort): {grund}"
+        message_type: comment
+        subtype_xmlid: mail.mt_note
+
+  - name: create_partner
+    description: >
+      Creates ONE contact (res.partner, a company or a person) and returns the
+      new id as a list, e.g. [501]. Call search_partners first: Odoo does not
+      check for duplicates, so the same company or person would exist twice. Set
+      is_company to true for a company; for a person at a company pass the
+      company's id as parent_id. The four fields legal_basis, data_source,
+      consent_date and consent_proof take effect only on an Odoo instance with
+      the module jnpt_backoffice. With legal_basis = consent both consent_date
+      and consent_proof are required, otherwise Odoo rejects the call.
+      JanuaPort does not check what a legal basis means. The reply is only the
+      new id. Writes to Odoo. Needs a separate integration with an internal Odoo
+      user; with the bot of the other tools (not an internal user) it fails with
+      HTTP 403. The tool accepts up to 50 calls per day (UTC); further calls are
+      declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:create_partner".
+    params:
+      - name: name
+        description: Required. Name of the company or the person.
+        type: string
+        required: true
+      - name: is_company
+        description: Optional. true = a company, false = a person.
+        type: boolean
+      - name: parent_id
+        description: Optional. Company id from search_partners — makes this person a contact of that company.
+        type: integer
+      - name: function
+        description: Optional. Job position of a person, e.g. purchasing.
+        type: string
+      - name: email
+        description: Optional. E-mail address.
+        type: string
+      - name: phone
+        description: Optional. Phone number.
+        type: string
+      - name: street
+        description: Optional. Street and house number.
+        type: string
+      - name: zip
+        description: Optional. Postal code.
+        type: string
+      - name: city
+        description: Optional. City.
+        type: string
+      - name: country_id
+        description: Optional. Numeric country id in Odoo.
+        type: integer
+      - name: website
+        description: Optional. Website address.
+        type: string
+      - name: legal_basis
+        description: "Optional. Legal basis of storing this contact: consent, own_request, legitimate_interest_letter or existing_customer. Works only with the module jnpt_backoffice; consent needs consent_date and consent_proof."
+        type: string
+        enum: [consent, own_request, legitimate_interest_letter, existing_customer]
+      - name: data_source
+        description: Optional. Where the data comes from, as plain text (e.g. the source of a business card). Works only with the module jnpt_backoffice.
+        type: string
+      - name: consent_date
+        description: Optional. Day of the consent, format YYYY-MM-DD. Required with legal_basis consent; works only with the module jnpt_backoffice.
+        type: string
+      - name: consent_proof
+        description: Optional. Proof of the consent as plain text (where and when it was given). Required with legal_basis consent; works only with the module jnpt_backoffice.
+        type: string
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/res.partner/create
+      encoding: json
+      body_json:
+        vals_list:
+          - name: "{name}"
+            is_company: "{is_company}"
+            parent_id: "{parent_id}"
+            function: "{function}"
+            email: "{email}"
+            phone: "{phone}"
+            street: "{street}"
+            zip: "{zip}"
+            city: "{city}"
+            country_id: "{country_id}"
+            website: "{website}"
+            jnpt_legal_basis: "{legal_basis}"
+            jnpt_data_source: "{data_source}"
+            jnpt_consent_date: "{consent_date}"
+            jnpt_consent_proof: "{consent_proof}"
+
+  - name: update_partner
+    description: >
+      Changes ONE contact (res.partner) and returns true. Only the fields you
+      pass are written; a field you leave out stays unchanged, and a value
+      cannot be cleared here. Pass at least one field. Find the contact with
+      search_partners and use its id as partner_id. The company of a person
+      (parent_id) and the company flag cannot be changed here. Changing email or
+      street changes where Odoo sends invoices and mails; do it only on explicit
+      instruction of a human. The fields legal_basis, data_source, consent_date
+      and consent_proof work as in create_partner (only with the module
+      jnpt_backoffice; consent needs consent_date and consent_proof). Writes to
+      Odoo. Needs a separate integration with an internal Odoo user; with the
+      bot of the other tools (not an internal user) it fails with HTTP 403. The
+      tool accepts up to 50 calls per day (UTC); further calls are declined
+      until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:update_partner".
+    params:
+      - name: partner_id
+        description: Required. Contact id from search_partners.
+        type: integer
+        required: true
+      - name: name
+        description: Optional. New name of the company or the person.
+        type: string
+      - name: function
+        description: Optional. Job position of a person.
+        type: string
+      - name: email
+        description: Optional. New e-mail address; invoices and mails go there. Only on explicit instruction of a human.
+        type: string
+      - name: phone
+        description: Optional. Phone number.
+        type: string
+      - name: street
+        description: Optional. New street and house number; invoices go there. Only on explicit instruction of a human.
+        type: string
+      - name: zip
+        description: Optional. Postal code.
+        type: string
+      - name: city
+        description: Optional. City.
+        type: string
+      - name: country_id
+        description: Optional. Numeric country id in Odoo.
+        type: integer
+      - name: website
+        description: Optional. Website address.
+        type: string
+      - name: legal_basis
+        description: "Optional. Legal basis of storing this contact: consent, own_request, legitimate_interest_letter or existing_customer. Works only with the module jnpt_backoffice; consent needs consent_date and consent_proof."
+        type: string
+        enum: [consent, own_request, legitimate_interest_letter, existing_customer]
+      - name: data_source
+        description: Optional. Where the data comes from, as plain text. Works only with the module jnpt_backoffice.
+        type: string
+      - name: consent_date
+        description: Optional. Day of the consent, format YYYY-MM-DD. Required with legal_basis consent; works only with the module jnpt_backoffice.
+        type: string
+      - name: consent_proof
+        description: Optional. Proof of the consent as plain text (where and when it was given). Required with legal_basis consent; works only with the module jnpt_backoffice.
+        type: string
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/res.partner/write
+      encoding: json
+      body_json:
+        ids: ["{partner_id}"]
+        vals:
+          name: "{name}"
+          function: "{function}"
+          email: "{email}"
+          phone: "{phone}"
+          street: "{street}"
+          zip: "{zip}"
+          city: "{city}"
+          country_id: "{country_id}"
+          website: "{website}"
+          jnpt_legal_basis: "{legal_basis}"
+          jnpt_data_source: "{data_source}"
+          jnpt_consent_date: "{consent_date}"
+          jnpt_consent_proof: "{consent_proof}"
+
+  - name: create_lead
+    description: >
+      Creates ONE CRM lead (crm.lead) and returns the new id as a list, e.g.
+      [41]. Call search_leads first: Odoo does not check for duplicates. Always
+      set user_id and team_id: without user_id the bot user becomes the owner of
+      the lead, and without team_id Odoo picks a team itself. Take user_id from
+      search_employees (its field user_id, not the employee id); the owner gets
+      no e-mail about the assignment. The stage is chosen by Odoo and cannot be
+      set here; use set_lead_stage afterwards. The reply is only the new id.
+      Writes to Odoo. Needs a separate integration with an internal Odoo user;
+      with the bot of the other tools (not an internal user) it fails with HTTP
+      403. The tool accepts up to 50 calls per day (UTC); further calls are
+      declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:create_lead".
+    params:
+      - name: name
+        description: Required. Title of the lead.
+        type: string
+        required: true
+      - name: partner_id
+        description: Optional. Contact id from search_partners.
+        type: integer
+      - name: user_id
+        description: Optional, but recommended. Odoo user id of the owner (salesperson), from search_employees, field user_id.
+        type: integer
+      - name: team_id
+        description: Optional, but recommended. Sales team id, as in count_leads.
+        type: integer
+      - name: source_id
+        description: Optional. Source id, as in count_leads.
+        type: integer
+      - name: medium_id
+        description: Optional. Medium id, as in count_leads.
+        type: integer
+      - name: campaign_id
+        description: Optional. Campaign id, as in count_leads.
+        type: integer
+      - name: contact_name
+        description: Optional. Name of the contact person as plain text.
+        type: string
+      - name: email_from
+        description: Optional. E-mail address of the contact person.
+        type: string
+      - name: phone
+        description: Optional. Phone number of the contact person.
+        type: string
+      - name: description
+        description: Optional. Notes on the lead as plain text; keep it short.
+        type: string
+      - name: expected_revenue
+        description: Optional. Expected revenue as a number, e.g. 12500.5.
+        type: number
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/crm.lead/create
+      encoding: json
+      body_json:
+        vals_list:
+          - name: "{name}"
+            partner_id: "{partner_id}"
+            user_id: "{user_id}"
+            team_id: "{team_id}"
+            source_id: "{source_id}"
+            medium_id: "{medium_id}"
+            campaign_id: "{campaign_id}"
+            contact_name: "{contact_name}"
+            email_from: "{email_from}"
+            phone: "{phone}"
+            description: "{description}"
+            expected_revenue: "{expected_revenue}"
+        # Konstante, kein Parameter: Ohne sie löst ein user_id auf einen anderen
+        # Nutzer message_notify aus, und der Chatter-Wächter lehnt den Aufruf ab.
+        context:
+          mail_auto_subscribe_no_notify: true
+
+  - name: update_lead
+    description: >
+      Changes ONE CRM lead (crm.lead) and returns true. Only the fields you pass
+      are written; a field you leave out stays unchanged, and a value cannot be
+      cleared here. Pass at least one field. Find the lead with search_leads and
+      use its id as lead_id. Setting user_id hands the lead to another owner
+      without an e-mail about the assignment. The stage cannot be changed here;
+      use set_lead_stage. Writes to Odoo. Needs a separate integration with an
+      internal Odoo user; with the bot of the other tools (not an internal user)
+      it fails with HTTP 403. The tool accepts up to 50 calls per day (UTC);
+      further calls are declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:update_lead".
+    params:
+      - name: lead_id
+        description: Required. Lead id from search_leads or count_leads.
+        type: integer
+        required: true
+      - name: name
+        description: Optional. New title of the lead.
+        type: string
+      - name: partner_id
+        description: Optional. Contact id from search_partners.
+        type: integer
+      - name: user_id
+        description: Optional. Odoo user id of the new owner (salesperson), from search_employees, field user_id.
+        type: integer
+      - name: team_id
+        description: Optional. Sales team id, as in count_leads.
+        type: integer
+      - name: source_id
+        description: Optional. Source id, as in count_leads.
+        type: integer
+      - name: medium_id
+        description: Optional. Medium id, as in count_leads.
+        type: integer
+      - name: campaign_id
+        description: Optional. Campaign id, as in count_leads.
+        type: integer
+      - name: contact_name
+        description: Optional. Name of the contact person as plain text.
+        type: string
+      - name: email_from
+        description: Optional. E-mail address of the contact person.
+        type: string
+      - name: phone
+        description: Optional. Phone number of the contact person.
+        type: string
+      - name: description
+        description: Optional. Notes on the lead as plain text; keep it short.
+        type: string
+      - name: expected_revenue
+        description: Optional. Expected revenue as a number, e.g. 12500.5.
+        type: number
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/crm.lead/write
+      encoding: json
+      body_json:
+        ids: ["{lead_id}"]
+        vals:
+          name: "{name}"
+          partner_id: "{partner_id}"
+          user_id: "{user_id}"
+          team_id: "{team_id}"
+          source_id: "{source_id}"
+          medium_id: "{medium_id}"
+          campaign_id: "{campaign_id}"
+          contact_name: "{contact_name}"
+          email_from: "{email_from}"
+          phone: "{phone}"
+          description: "{description}"
+          expected_revenue: "{expected_revenue}"
+        # Konstante, kein Parameter (siehe create_lead).
+        context:
+          mail_auto_subscribe_no_notify: true
+
+  - name: add_lead_comment
+    description: >
+      Adds ONE internal note ("Log note") with free text to the chatter of a CRM
+      lead (crm.lead), written as the bot user, and returns the new id as a
+      list. Find the lead with search_leads. The text is plain text; Odoo
+      stores it escaped, so markup is shown as text. It is an internal note
+      only: no one is notified and no e-mail is sent, not even to followers, and
+      an @name in the text notifies nobody. Keep it short (a few sentences). For
+      the fixed status note use add_lead_note. Writes to Odoo. Needs a separate
+      integration with an internal Odoo user; with the bot of the other tools
+      (not an internal user) it fails with HTTP 403. The tool accepts up to 50
+      calls per day (UTC); further calls are declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:add_lead_comment".
+    params:
+      - name: lead_id
+        description: Required. Lead id from search_leads or count_leads.
+        type: integer
+        required: true
+      - name: body
+        description: Required. The note as plain text; keep it short (a few sentences).
+        type: string
+        required: true
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/crm.lead/message_post
+      encoding: json
+      body_json:
+        ids: ["{lead_id}"]
+        body: "{body}"
         message_type: comment
         subtype_xmlid: mail.mt_note
