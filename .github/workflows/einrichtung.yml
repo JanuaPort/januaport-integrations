@@ -1,0 +1,28 @@
+# Wächter über die Einrichtungsanleitungen unter connector-specs/<schluessel>/einrichtung.md
+# (JanuaPort/januaport#1591): sechs feste Abschnitte, Scrub gegen interne Verweise und
+# Geheimnisse, und jede Spec ist von genau einer Anleitung abgedeckt.
+name: einrichtung
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  waechter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tests des Wächters
+        run: python -m unittest discover -s scripts
+
+      - name: Anleitungen und Specs prüfen
+        run: python scripts/einrichtung_waechter.py
