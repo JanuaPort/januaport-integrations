@@ -15,7 +15,7 @@ Es entstehen sechs Dinge, alle auf ein Konto und einen Benutzer begrenzt.
 
 1. **Eine eigene App bei DocuSign (Integration Key).** Eigene App nur für JanuaPort, damit sich Zugriff und Schlüssel einzeln widerrufen lassen. Für die einmalige Zustimmung braucht die App eine Weiterleitungsadresse; sie wird nie aufgerufen, ein Platzhalter genügt.
 2. **Ein RSA-Schlüsselpaar der App.** DocuSign zeigt den privaten Schlüssel genau einmal; der öffentliche bleibt bei DocuSign. Der private Schlüssel entsteht beim Menschen und geht nur über den menschlichen Geheimnisweg in den Vault (siehe unten), nie über eine KI und in keine Datei.
-3. **Ein technischer Benutzer, in dessen Namen alles läuft**. Er ist Absender der Umschläge und sieht nur, was sein Konto erlaubt. **Das ist die eigentliche Grenze:** Die Scopes `signature impersonation` sind grob, sie gelten für alles, was dieser Benutzer darf. Deshalb bekommt er das engste Berechtigungsprofil, das die benötigten Vorlagen sehen und Umschläge senden darf, und Zugriff nur auf die gebrauchten Vorlagen. Welches Standardprofil genügt, ist nicht belegt und am Entwicklerkonto zu klären.
+3. **Ein technischer Benutzer, in dessen Namen alles läuft**. Er ist Absender der Umschläge und sieht nur, was sein Konto erlaubt. **Das ist die eigentliche Grenze:** Die Scopes `signature impersonation` sind grob, sie gelten für alles, was dieser Benutzer darf. Deshalb bekommt er das engste Berechtigungsprofil, das die benötigten Vorlagen sehen und Umschläge senden darf, und Zugriff nur auf die gebrauchten Vorlagen. Welches Standardprofil genügt, klärt das Entwicklerkonto.
 4. **Die einmalige Zustimmung** nur durch den technischen Benutzer selbst zu den Scopes `signature impersonation`. Keine Organisations-Zustimmung: Sie gälte für jeden Benutzer der Domäne, und ein abgeflossener Schlüssel könnte dann im Namen jedes Benutzers senden, Administratoren eingeschlossen. Ohne die Zustimmung lehnt DocuSign die Anmeldung mit `consent_required` ab. Neue Schlüssel und Zustimmung wirken erst nach einigen Minuten.
 5. **Eine JanuaPort-Integration aus der Vorlage** mit fünf Werkzeugen:
 
@@ -70,7 +70,7 @@ Die Vorlage trägt für Konto-ID, Integration Key und User-ID die Null-GUID `000
 | HTTP 400 | `from_date` fehlt oder ist kein Zeitpunkt; beim Senden fehlt die Rolle in der Vorlage oder die Adresse ist ungültig. |
 | HTTP 429 | DocuSign drosselt; JanuaPort wiederholt bewusst nicht. |
 
-DocuSigns Fehlertexte erreichen die KI nur als Status; die Zuordnung ist eine Faustregel.
+Die KI sieht nur den Status; die Zuordnung ist eine Faustregel.
 
 ## Grenzen und Datenschutz
 

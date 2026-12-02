@@ -1,6 +1,6 @@
 # DocuSign eSignature (REST v2.1) für EIN Konto — Umschlagstatus verfolgen,
 # Umschläge, Empfänger und Vorlagen lesen, einen Umschlag aus einer Vorlage
-# senden (Stufe 1, gebaut, synthetisch geprüft; Live-Abnahme offen).
+# senden (Stufe 1, gebaut, live belegt am 30.11.2026).
 #
 # API:        https://developers.docusign.com/docs/esign-rest-api/reference/
 # Doku:       Statusänderungen  envelopes/envelopes/liststatuschanges

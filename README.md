@@ -132,8 +132,8 @@ system and documented in the backlog.
 | [`zammad.yaml`](connector-specs/zammad.yaml) (1.0.0) | 7, read-only | Built; verified live against 7.2.0 (30 September 2026). Metadata only; no articles or notes. The vendor token can write customer and organisation records; JanuaPort exposes only GET tools. |
 | [`upstream-specs/github.yaml`](upstream-specs/github.yaml) | allowlist | **Built.** Shipped since v0.2.0, read relay verified live. Example of the instance model: the same URL, different access tokens and allowlists. |
 
-Template versions are the product versions. The additional vendor setup guides remain
-product documentation (not public); format rules and vendor references are in the
+Template versions are the product versions. Every template has its setup guide in
+`connector-specs/<key>/einrichtung.md`; format rules and vendor references are in the
 spec comments and [build discipline](docs/connector-treue.md). The live results above
 come from the product; this mirror sync was verified locally without vendor calls.
 

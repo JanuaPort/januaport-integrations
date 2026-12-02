@@ -136,8 +136,8 @@ gelaufen, im Backlog dokumentiert.
 | [`zammad.yaml`](connector-specs/zammad.yaml) (1.0.0) | 7, lesend | Gebaut; live belegt gegen 7.2.0 (30.09.2026). Nur Metadaten; keine Artikel oder Notizen. Der Anbieter-Token kann Kunden und Organisationen schreiben; JanuaPort bietet nur GET-Werkzeuge an. |
 | [`upstream-specs/github.yaml`](upstream-specs/github.yaml) | Allowlist | **Gebaut.** Ausgeliefert seit v0.2.0, Lese-Relay live belegt. Beispiel für das Instanz-Modell: dieselbe URL, verschiedene Zugänge und Allowlists. |
 
-Die Vorlagen tragen die Produktversionen. Weitere Anbieter-Anleitungen bleiben
-Produkt-Doku, nicht öffentlich; Formatregeln und Herstellerverweise stehen in den
+Die Vorlagen tragen die Produktversionen. Jede Vorlage hat ihre Einrichtungsanleitung
+unter `connector-specs/<schluessel>/einrichtung.md`; Formatregeln und Herstellerverweise stehen in den
 Spec-Kommentaren und in der [Bau-Disziplin](docs/connector-treue.md). Die Live-Belege
 oben stammen aus dem Produkt; dieser Spiegel-Nachzug wurde lokal ohne
 Anbieter-Aufrufe geprüft.
