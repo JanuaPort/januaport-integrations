@@ -1,6 +1,6 @@
 # DocuSign eSignature (REST v2.1) für EIN Konto — Umschlagstatus verfolgen,
 # Umschläge, Empfänger und Vorlagen lesen, einen Umschlag aus einer Vorlage
-# senden (Stufe 1, gebaut, live belegt am 30.11.2026; 2.0.0 am 02.12.2026).
+# senden (Stufe 1, gebaut, live belegt am 30.11.2026; 2.0.0 und 2.0.2 am 02.12.2026).
 #
 # API:        https://developers.docusign.com/docs/esign-rest-api/reference/
 # Doku:       Statusänderungen  envelopes/envelopes/liststatuschanges
@@ -46,6 +46,15 @@
 # Tabs-Objekt der eSignature-API; live in der Developer-Sandbox bestätigt am 02.12.2026.
 # Die Projektion lässt Name und E-Mail der Vorlagen-Empfänger bewusst weg.
 #
+# locked und prefilled: Die Projektion zeigt je Textfeld `locked` (Referenz
+# envelopes/enveloperecipienttabs/list, Modell text: „locked (string) — When true, the
+# signer cannot change the data of the custom tab.“, geprüft 02.12.2026). locked ist nur
+# die Sperre für den Unterzeichner: Live waren alle Felder einer Vorlage gesperrt, auch
+# die Datenfelder, und der Versand hat gesperrte Felder gefüllt. Feste Beschriftungen
+# erkennt die KI an `prefilled`: true, wenn die Vorlage einen Text vorgibt (`value` nicht
+# leer). Der Text selbst bleibt draußen, denn eine Vorbelegung kann Inhalte der Vorlage
+# tragen. 2.0.2 ist live belegt am 02.12.2026.
+#
 # Felder beim Senden: `templateRoles[].tabs.textTabs[]` mit tabLabel und value
 # (Referenz envelopes/envelopes/create: „This property enables the tab values to be
 # specified for matching to tabs in the template.“). Was DocuSign mit einem Label tut, das
@@ -67,7 +76,7 @@
 # listen zeigen Name, E-Mail, Rolle, Status und Zeitstempel; nie Zugangscodes,
 # Notizen, Absender oder Dokument-URIs (Positivlisten in jeder Projektion).
 name: docusign-esignature
-version: "2.0.0"
+version: "2.0.2"
 description: >
   DocuSign eSignature for one account: track envelope status changes, read an
   envelope, its recipients and the templates, read the text fields of a template,
@@ -210,7 +219,9 @@ tools:
       values are the labels that field1_label to field5_label of
       send_from_template fill. Only text fields (textTabs) are shown; other
       field types are not listed. Names and addresses of the template recipients
-      are not part of the result.
+      are not part of the result. Each text field also has locked and prefilled.
+      locked "true" only means the signer cannot change the field; the sender can still fill it.
+      prefilled is true when the template already puts a text into the field, such as a fixed caption; the text itself is not shown.
     params:
       - name: template_id
         description: Required. The templateId from list_templates.
@@ -224,7 +235,8 @@ tools:
           value: "true"
     response: >
       {signers: signers[].{roleName: roleName, routingOrder: routingOrder,
-       textTabs: tabs.textTabs[].{tabLabel: tabLabel, required: required}},
+       textTabs: tabs.textTabs[].{tabLabel: tabLabel, required: required, locked: locked,
+       prefilled: value != null && value != ''}},
        carbonCopies: carbonCopies[].{roleName: roleName, routingOrder: routingOrder}}
   - name: send_from_template
     description: >
@@ -234,7 +246,7 @@ tools:
       fields of that role: pass field1_label with field1_value up to
       field5_label with field5_value, and set label and value together. Call
       get_template_fields for the template first and take role_name and the
-      field labels exactly from its result. DocuSign fills
+      field labels exactly from its result. Fields with prefilled true already carry template text, often a caption; leave them out unless that text is meant to change. DocuSign fills
       the text fields of the template role whose label matches. Only text
       fields can be filled; other field types stay as the template defines
       them. On success the result is the envelopeId and status "sent". The call is not idempotent: a
