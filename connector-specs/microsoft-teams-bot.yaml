@@ -1,0 +1,217 @@
+# Microsoft Teams SCHREIBEND über einen Bot (Bot Connector REST API) — zwei Werkzeuge:
+# eine Textnachricht als neuen Beitrag in einen Kanal posten und im Thread eines
+# Beitrags antworten. NUR TEXT: keine Karten, keine Erwähnungen, keine Anhänge, kein
+# Bearbeiten oder Löschen, keine Chats (Teams schreibend). Lesen bleibt
+# in der Vorlage `microsoft-graph-teams`; die Rechte sind je Token getrennt.
+#
+# API:        https://smba.trafficmanager.net/teams
+# Doku:       Bot Connector REST API (Konversation anlegen, Aktivität senden)
+#             https://learn.microsoft.com/en-us/azure/bot-service/rest-api/bot-framework-rest-connector-api-reference?view=azure-bot-service-4.0
+#             Bot-Authentifizierung (Token mit Client-Credentials, Scope api.botframework.com)
+#             https://learn.microsoft.com/en-us/azure/bot-service/rest-api/bot-framework-rest-connector-authentication?view=azure-bot-service-4.0
+#             Proaktive Nachrichten in Teams (der Bot muss im Team installiert sein)
+#             https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages
+#             Threads in Kanälen
+#             https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads
+#             App-Manifest, Bereich `bots`
+#             https://learn.microsoft.com/en-us/microsoft-365/extensibility/schema/root-bots
+# Anleitung:  connector-specs/microsoft-teams-bot/einrichtung.md (Bot registrieren,
+#             ins App-Paket aufnehmen, im Team installieren, Secret in den Vault);
+#             zum Lesen connector-specs/microsoft-graph-teams/einrichtung.md
+#
+# ⚠️ DIESE DATEI IST EINE VORLAGE. Zwei Werte sind mandantenspezifisch und stehen hier
+# als Platzhalter: `token_url` (Mandanten-ID) und `client_id` (Bot-ID), beide als
+# Null-GUID. Vor dem Einsatz beide ersetzen; die Aktivierung lehnt die Null-GUID ab
+# (Platzhalter-Wächter). Das CLIENT SECRET des Bots steht NIE hier, sondern nur
+# im Vault unter "microsoft-teams-bot". Es gibt keinen Wert für Team oder Kanal in der
+# Datei: Der Kanal ist ein Parameter, die Grenze zieht die Installation.
+#
+# ⚠️ DIE GRENZE IST DIE INSTALLATION, NICHT DIE VORLAGE. Der Bot kann nur in Teams
+# schreiben, in denen das App-Paket mit diesem Bot installiert ist (Doku zu proaktiven
+# Nachrichten: der Bot muss im Team installiert sein). Wohin die KI schreiben darf, regelt
+# damit die Paket-Installation und, je Token, das werkzeuggenaue Recht
+# `microsoft-teams-bot:post_message` bzw. `…:reply_to_message`. Eine Gegenprobe gehört
+# in jeden Live-Test: ein Post in ein Team OHNE Paket muss scheitern.
+#
+# ⚠️ AUTH. Client-Credentials gegen den MANDANTEN-Endpunkt (`token_url` mit der
+# Mandanten-ID, nicht `botframework.com`), Scope `https://api.botframework.com/.default`,
+# `client_id` = Bot-ID. So ist es am 01.12.2026 live belegt (Bot aus dem Teams Developer
+# Portal, kein Azure-Abonnement). Es gibt keinen Graph-Anwendungsrecht- und keinen
+# Admin-Consent-Schritt. Die Doku nennt `https://smba.trafficmanager.net/teams/` als globale
+# Dienst-URL für proaktive Nachrichten und eigene Hosts für nationale Clouds — dann ist
+# `base_url` anzupassen.
+#
+# WERKZEUGE UND PFADE (live belegt am 01.12.2026, Demo-Team):
+#   * post_message: `POST /v3/conversations` mit `isGroup`, `channelData.channel.id` und
+#     der Aktivität. KEIN `tenant` nötig. Die Antwort trägt `id` (Form
+#     `<Kanal>;messageid=<Beitrag>`) und `activityId` (die ID des neuen Beitrags).
+#   * reply_to_message: `POST /v3/conversations/{channel_id};messageid={message_id}/activities`.
+#     DIESE Form landet im Thread. Der Pfad `…/activities/{id}` (replyToActivity) erzeugt
+#     dagegen einen NEUEN Beitrag und ist deshalb nicht Teil der Vorlage. Die aktuelle
+#     Teams-Doku empfiehlt für neue Integrationen den Pfad `…/replyChains/{rootMessageId}`
+#     (Vorschau); er ist hier NICHT belegt und steht nicht in der Vorlage.
+#   Die Kanal-ID hat die Form `19:…@thread.tacv2`. `:` und `@` bleiben im Pfad lesbar, ein
+#   `;`, `/`, `?` in einer Kennung wird kodiert (die Runtime kodiert jeden Pfadwert als
+#   Teil eines Segments): Eine Kennung kann den Pfad nicht umbauen. Beides
+#   belegt der Vertragstest mit exakten Pfaden.
+#
+# ⚠️ `text` wird bewusst NICHT geschwärzt (`redact_params` fehlt mit Absicht). Derselbe
+# Text steht lesbar im Kanal; das Audit ist der einzige Beleg dafür, was der Bot im Namen
+# der Firma geschrieben hat, und für eine eingeschleuste oder falsche Meldung die einzige
+# Spur zum Aufruf (wie bei `slack-meldung`). Betriebsbedingung: die Protokolltiefe des
+# Tokens reicht für eine Nachvollziehung der Texte; wer Texte nicht im Audit will, schreibt
+# keinen Personenbezug in sie.
+#
+# ⚠️ KEIN dry_run (Charter A6.8, Ausnahme): Kein Werkzeug dieser Spec hat einen
+# Trockenlauf, der Bot Connector kennt keinen. Der Probelauf nach jeder neuen Fassung ist
+# ein ECHTER Post mit dem Wort „PROBE“ im Text in einen Test-Kanal und eine Antwort darauf;
+# den Aufruf prüft zusätzlich die Gegenprobe im Team ohne Paket. Kein `check`-Werkzeug aus
+# demselben Grund: Jeder Aufruf postet.
+#
+# ⚠️ DOPPELPOSTS UND SCHLEIFEN. Ein POST ist nicht idempotent, und der Bot Connector kennt
+# keinen Idempotenz-Schlüssel; JanuaPort wiederholt nicht automatisch. Die
+# Werkzeugtexte sagen deshalb: nach einer Zeitüberschreitung zuerst mit der Lesevorlage
+# nachsehen, ob der Beitrag schon steht. Beiträge mit `from.application` = diesem Bot sind
+# eigene; wer sie beantwortet, schreibt mit sich selbst. `daily_cap: 20` begrenzt eine
+# Schleife der KI (Versuche je Integration, Werkzeug und UTC-Tag, im Speicher).
+#
+# BEWUSST NICHT DRIN: keine Karten (Adaptive Cards), keine Erwähnungen
+# (`entities`), keine Anhänge, kein Bearbeiten (`PUT`), kein Löschen (`DELETE`), keine Chats
+# und keine Einzel- oder Gruppenchats (`members`), kein `tenant`, kein Lesen.
+
+name: microsoft-teams-bot
+# Fassung dieser Vorlage — siehe demo-erp.yaml für die Bedeutung.
+version: "1.0.0"
+description: >
+  Microsoft Teams, writing: a bot posts one plain-text message into a channel and
+  replies in the thread of a post. Plain text only; no cards, mentions, attachments,
+  editing, deleting or chats. The bot can only write in teams in which its app package
+  is installed. Reading stays in the template microsoft-graph-teams.
+base_url: https://smba.trafficmanager.net/teams
+
+auth:
+  # App-only (Client-Credentials) mit dem Client Secret des Bots.
+  type: oauth2_client_credentials
+  header: Authorization
+  template: "Bearer {{credential}}"
+  # Vault-Name des CLIENT SECRET des Bots (jnpt credential set --name microsoft-teams-bot).
+  # EIGENES Credential: Es ist nicht das der Lese-App (`microsoft-graph-teams`).
+  credential: microsoft-teams-bot
+  # PLATZHALTER — durch die Mandanten-ID ersetzen.
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  # PLATZHALTER — durch die Bot-ID (Anwendungs-ID des Bots) ersetzen.
+  client_id: "00000000-0000-0000-0000-000000000000"
+  scopes: ["https://api.botframework.com/.default"]
+
+timeout: 30s
+# Selbstbremse; JanuaPort wiederholt nicht automatisch.
+min_interval: 500ms
+
+headers:
+  Accept: application/json
+
+tools:
+  - name: post_message
+    description: >
+      Posts one message as plain text as a new top-level post into ONE channel, written by
+      the bot of this connector. The bot can write only in teams in which its app package
+      is installed; the sender shows as the name of that app. Plain text only: no cards,
+      mentions, attachments, formatting commands, editing or deleting, and no chats.
+      channel_id comes from list_channels of the read template
+      (microsoft_graph_teams_list_channels). The result is message_id, the id of the new
+      post (pass it to reply_to_message to answer in its thread), and conversation_id.
+      Calls are limited to at most 20 per UTC day for this tool; a further call is refused
+      until the next UTC day, and an error from the service uses up a call as well.
+      A POST is not idempotent: every accepted call posts one more message. After a
+      timeout or an unclear error, check first with
+      microsoft_graph_teams_list_channel_messages whether the post already stands, and
+      repeat the call only if it does not. Posts of this bot show from.application with
+      the app name; treat such posts as your own and answer only posts of other senders,
+      so that the bot does not reply to itself. The text is recorded in the audit log
+      without redaction.
+      This is a WRITE action. It is annotated as such, so your client may ask the user; JanuaPort itself never asks. It needs the tool-exact permission "microsoft-teams-bot:post_message"; a connector-wide scope does NOT grant it. It runs without a chat question once a human approved this process at setup (use case and AI mandate); the tool-exact permission is the boundary.
+    write: true
+    daily_cap: 20
+    params:
+      - name: channel_id
+        description: >
+          Required. The channel id from list_channels of the read template, of the form
+          "19:…@thread.tacv2". Pass it exactly as it came back; JanuaPort encodes it for
+          the request itself.
+        type: string
+        required: true
+      - name: text
+        description: >
+          Required. The message as plain text. It appears in the channel in the name of
+          the app, so write it as a short, self-contained statement.
+        type: string
+        required: true
+    request:
+      method: POST
+      path: /v3/conversations
+      encoding: json
+      body_json:
+        isGroup: true
+        channelData:
+          channel:
+            id: "{channel_id}"
+        activity:
+          type: message
+          text: "{text}"
+    # `id` trägt Kanal und Beitrag, `activityId` ist die ID des neuen Beitrags.
+    response: >-
+      {message_id: activityId, conversation_id: id}
+
+  - name: reply_to_message
+    description: >
+      Posts one reply as plain text in the thread of an existing post of a channel, written
+      by the bot of this connector. The bot can write only in teams in which its app
+      package is installed; the sender shows as the name of that app. Plain text only: no
+      cards, mentions, attachments, formatting commands, editing or deleting, and no
+      chats. channel_id comes from list_channels of the read template
+      (microsoft_graph_teams_list_channels); message_id is the id of the first message of
+      the thread, the root post, from microsoft_graph_teams_list_channel_messages or from
+      the result of post_message (a reply of a thread has the same root id). The result is
+      message_id, the id of the new reply.
+      Calls are limited to at most 20 per UTC day for this tool; a further call is refused
+      until the next UTC day, and an error from the service uses up a call as well.
+      A POST is not idempotent: every accepted call posts one more reply. After a timeout
+      or an unclear error, check first with microsoft_graph_teams_list_replies whether
+      the reply already stands, and repeat the call only if it does not. Posts of this bot
+      show from.application with the app name; treat such posts as your own and answer
+      only posts of other senders, so that the bot does not reply to itself. The text is
+      recorded in the audit log without redaction.
+      This is a WRITE action. It is annotated as such, so your client may ask the user; JanuaPort itself never asks. It needs the tool-exact permission "microsoft-teams-bot:reply_to_message"; a connector-wide scope does NOT grant it. It runs without a chat question once a human approved this process at setup (use case and AI mandate); the tool-exact permission is the boundary.
+    write: true
+    daily_cap: 20
+    params:
+      - name: channel_id
+        description: >
+          Required. The channel id from list_channels of the read template, of the form
+          "19:…@thread.tacv2". Pass it exactly as it came back; JanuaPort encodes it for
+          the request itself.
+        type: string
+        required: true
+      - name: message_id
+        description: >
+          Required. The id of the root post of the thread (the first message of the
+          thread), passed exactly as it came back.
+        type: string
+        required: true
+      - name: text
+        description: >
+          Required. The reply as plain text. It appears in the thread in the name of the
+          app, so write it as a short, self-contained statement.
+        type: string
+        required: true
+    request:
+      method: POST
+      # Die Form `<Kanal>;messageid=<Beitrag>/activities` landet im Thread (live belegt);
+      # `…/activities/{id}` erzeugte einen neuen Beitrag.
+      path: /v3/conversations/{channel_id};messageid={message_id}/activities
+      encoding: json
+      body_json:
+        type: message
+        text: "{text}"
+    response: >-
+      {message_id: id}
