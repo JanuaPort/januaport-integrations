@@ -25,6 +25,15 @@ was du beobachtet hast — ohne Zugangsdaten und ohne echte Daten. Hast du keine
 echten Zugang, sag das: Ein ungeprüfter Entwurf ist willkommen, er wird nur nicht
 als geprüft zusammengeführt.
 
+**Eine neue Spec bringt ihre Einrichtungsanleitung mit.** Sie liegt unter
+`connector-specs/<Schlüssel>/einrichtung.md`, hat sechs feste Abschnitte (Voraussetzungen auf der
+Gegenseite, Was angelegt wird, Welche Werte JanuaPort braucht, Prüfen, Grenzen und
+Datenschutz, Quellen; Beispiele: die vorhandenen Anleitungen) und nennt in der ersten Zeile von Abschnitt 3
+die Specs, für die sie gilt (``Vorlagen: `name` (1.x)``). Der Wächter
+`scripts/einrichtung_waechter.py` prüft das in jedem Push und Pull Request: Aufbau,
+keine internen Verweise, Adressen oder Schlüssel, und jede Spec hat genau eine Anleitung.
+Lokal: `python -m unittest discover -s scripts` und `python scripts/einrichtung_waechter.py`.
+
 **Sei ehrlich über Grenzen.** Beschreibungen von Werkzeugen und Integrationen
 sind ein Produktmerkmal — eine KI wählt allein danach aus, was sie aufruft.
 Versprich nichts, was die Schnittstelle nicht hält, und schreib dazu, was sie
