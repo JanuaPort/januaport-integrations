@@ -3,7 +3,10 @@
 # ZÄHLEN; Stunden buchen, Aufgabe anlegen, Lead-Stufe setzen, interne Notiz an
 # einer Aufgabe und eine feste Status-Notiz an einem Lead SCHREIBEN (v1-Schnitt, geschnitten gegen
 # eine echte Odoo-19.0-Community-Instanz); Kontakte und Leads anlegen und ändern sowie eine freie
-# Lead-Notiz (5.0.0).
+# Lead-Notiz (5.0.0); interne Nutzer suchen (Besitzer eines Leads) sowie Projekte je
+# Kunde, Sprints als Projekt-Meilensteine und Aufgaben an einem Sprint lesen und
+# anlegen sowie Dateien an Lead, Kontakt und Aufgabe anhängen und die Anhänge
+# auflisten (7.0.0).
 #
 # API:        POST /json/2/<model>/<method>, JSON-Body mit den Methoden-Parametern
 # Doku:       External JSON-2 API (Envelope, Header, Fehlerobjekt, API-Schlüssel,
@@ -64,9 +67,38 @@
 #   * Filter sind UND-Tripel mit festem Feld und festem Operator; der Platzhalter
 #     steht nur im Wert. Fehlt ein optionaler Filter, entfällt sein Tripel GANZ.
 #     Keine freie Domain, keine Präfix-Operatoren (| & !) — eine
-#     OR-Domäne mit fehlendem Zweig weist Odoo mit ValueError ab.
+#     OR-Domäne mit fehlendem Zweig weist Odoo mit ValueError ab. Ein Tripel
+#     ganz ohne Platzhalter ist eine feste Bedingung und bleibt immer stehen: bei
+#     count_leads `active in [true, false]`, seit 7.0.0 bei search_users
+#     `share = false`. Ein Filter, dessen Fehlen das Werkzeug zu weit öffnete,
+#     ist ein PFLICHT-Parameter: search_milestones verlangt `project_id`.
 #   * Filter und Werte laufen nur über IDs, NIE über Stufen- oder
 #     Kategorie-NAMEN: Namen sind übersetzbar und ändern sich, IDs bleiben.
+#
+# BESITZER SUCHEN: `search_users` ist `res.users/search_read` mit den festen
+# Feldern `id, name` und dem festen Tripel `share = false` (nur interne Nutzer, keine
+# Portal-Kunden); optional `q` (name ilike) und `offset`, `limit: 50`. Der Besitzer
+# eines Leads ist ein res.users, kein Mitarbeiter: Ein Odoo-Nutzer ohne
+# hr.employee-Datensatz war über `search_employees` nicht auffindbar (Befund
+# 04.12.2026). Kein Login, keine E-Mail, kein Aktivitätsfeld. Welcher
+# Bot das Werkzeug ausführen darf (Share-Bot oder die Chatter-Integration), ist
+# live zu belegen: connector-specs/odoo/einrichtung.md.
+#
+# SPRINTS: Ein Projekt je Kunde, ein Sprint ist ein Projekt-Meilenstein
+# (`project.milestone`, Odoo-Standard: Name, Stichtag `deadline`, erreicht
+# `is_reached`, Projekt); Aufgaben hängen über `milestone_id` an ihrem Sprint,
+# Stunden laufen wie bisher über Aufgaben. Lesen: `search_milestones` (Pflicht
+# `project_id`, optional `is_reached`, feste Felder `id, name, deadline, is_reached,
+# project_id`) und an `search_tasks` der Filter und das Feld `milestone_id`.
+# Schreiben, je GENAU EINE ORM-Methode: `create_project` (`project.project/create`,
+# `name` und `partner_id` Pflicht, die Konstante `allow_milestones: true`; sie ist
+# kein Parameter), `create_milestone` (`project.milestone/create`),
+# `update_milestone` (`project.milestone/write` auf genau eine ID) und an
+# `create_task` der optionale Parameter `milestone_id`. `deadline` trägt wie
+# consent_date `format: date`. Keine Verkaufsaufträge und Angebotszeilen
+# (das Modul sale ist nicht vorausgesetzt), keine Rechnungen, kein Löschen. Die
+# Rechte (welcher Bot Projekte und Meilensteine schreiben darf, Rechtegruppe
+# Projekt/Nutzer) sind live zu belegen: connector-specs/odoo/einrichtung.md.
 #
 # SCHREIBEN: Jedes Schreibwerkzeug bildet GENAU EINE ORM-Methode ab. JSON-2
 # kennt keine Transaktionsklammer über mehrere Aufrufe; zusammengesetztes
@@ -79,7 +111,9 @@
 # Blocks setzen.
 #
 # TAGESDECKEL: `daily_cap: 50` an set_lead_stage,
-# add_lead_note und den fünf Werkzeugen des Blocks „KONTAKTE UND LEADS“. Der
+# add_lead_note, den fünf Werkzeugen des Blocks „KONTAKTE UND LEADS“ und seit 7.0.0
+# an create_project, create_milestone und update_milestone sowie an
+# attach_to_lead, attach_to_partner und attach_to_task. Der
 # Kern zählt VERSUCHE je Integration und Werkzeug und
 # UTC-Tag im Serverprozess: gezählt wird nach der Eingabeprüfung (Schema, enum)
 # und vor dem Request, Upstream-Fehler und Timeouts zählen mit. Der 51. Aufruf
@@ -186,12 +220,15 @@
 #   * `redact_params` führt zusätzlich email, phone, street, zip, city,
 #     function, website, data_source, consent_proof, contact_name und email_from.
 #     Sichtbar bleiben IDs, legal_basis, consent_date und expected_revenue.
-#   * `legal_basis` prüft die Runtime als enum vor dem Request. `consent_date`
-#     ist ein Textparameter: Das Format kennt keine Datums- oder Musterprüfung
-#     für Parameter; ein falsches Datum lehnt Odoo ab (feste Erklärung), die
-#     Beschreibung nennt YYYY-MM-DD. Ehrliche Grenze (live belegt): Odoo nimmt
-#     auch „2026-12-02 x“ an und speichert das Datum; der Zusatz steht dann
-#     im Klartext im Audit, weil consent_date sichtbar bleibt.
+#   * `legal_basis` prüft die Runtime als enum vor dem Request. Seit 6.0.0
+#     gilt: `consent_date` prüft die Runtime als `format: date` an derselben
+#     Stelle: genau YYYY-MM-DD mit gültigem Kalendertag, vor dem Request und vor dem
+#     Tagesdeckel; die Meldung nennt den Parameter, nie den Wert. Grund: Odoo nahm
+#     „2026-12-02 x“ an und speicherte 2026-12-02 (live belegt), der Zusatz
+#     stand im Audit im Klartext. Andere Schreibweisen (02.12.2026) lehnt Odoo mit
+#     HTTP 500 ab; auch sie weist die Runtime jetzt vorab ab. Seit 7.0.0 trägt
+#     zusätzlich `deadline` der Meilensteine `format: date`; sonst trägt kein
+#     Parameter der Vorlage `format`.
 #   * KONTEXT (auf einer Odoo-19-Instanz gemessen): create_lead und
 #     update_lead senden die Konstante `context: {mail_auto_subscribe_no_notify:
 #     true}` als JSON-2-Body-Schlüssel, bei create neben `vals_list`, bei write
@@ -204,7 +241,33 @@
 #   * Ehrliche Grenzen: update_* kann ein Feld nicht leeren (ungesetzt heißt
 #     unverändert), Odoo prüft keine Dubletten (erst search_partners bzw.
 #     search_leads), die Stufe bleibt bei set_lead_stage. Kein Löschen, kein
-#     Archivieren, kein Konvertieren (action_*), keine Anhänge.
+#     Archivieren, kein Konvertieren (action_*), keine Anhänge an diesen fünf (Anhänge: eigener Block ANHÄNGE).
+#
+# ANHÄNGE: Schreiben `attach_to_lead`,
+# `attach_to_partner`, `attach_to_task`, je GENAU EINE ORM-Methode
+# `ir.attachment/create` (create ist @api.model_create_multi, also `vals_list`,
+# github.com/odoo/odoo Zweig 19.0, odoo/addons/base/models/ir_attachment.py — wie bei
+# den übrigen create-Werkzeugen). Der Body trägt genau `res_model` (FEST je Werkzeug:
+# crm.lead, res.partner, project.task, nie ein Parameter), `res_id` (Pflicht-Parameter
+# lead_id, partner_id bzw. task_id), `name` (Dateiname), `mimetype` (enum: pdf, png,
+# jpeg, docx, xlsx, txt, csv) und `datas`. `datas` ist der Datei-Parameter: Die Marke
+# `request.body_json_file: datas` lässt die Runtime ihn vor jedem Request als striktes
+# base64 mit höchstens 5 MiB (dekodiert) prüfen, im Audit immer schwärzen (der
+# Audit-Detail trägt Größe und sha256) und nie wiederholen. Kein `type`, `url`,
+# `res_field`, `public`, `access_token`: Ein Anhang ist immer eine Datei an genau
+# diesem Datensatz, nie ein Link und nie öffentlich. Kein Löschen, kein Ändern eines
+# Anhangs, keine anderen Modelle. `daily_cap: 50`, Kernsatz für Schreibwerkzeuge. Der
+# Dateiname ist über `name` in redact_params geschwärzt.
+#   Ehrliche Grenzen: `mimetype` ist die Angabe der KI und kein Beleg; Odoo übernimmt
+#   sie, das Gateway prüft keine Magic Bytes. Eine Chat-KI, die ein hochgeladenes PDF
+#   nur als Inhalt sieht und keine Bytes hat, kann base64 nicht liefern; für sie ist
+#   der Weg über eine Ablage da (`datas_ablage` und `datas_datei` statt `datas`, die Runtime liest die Datei selbst). Welcher Bot (Share-Bot oder
+#   die Chatter-Integration) anhängen darf, ist live zu belegen: connector-specs/odoo/einrichtung.md.
+# Lesen `list_lead_attachments`, `list_partner_attachments`, `list_task_attachments`:
+# `ir.attachment/search_read` mit der festen Domain `res_model = <fest>` und
+# `res_id = {Pflicht-Parameter}` (fehlte res_id, listete das Werkzeug die Anhänge aller
+# Datensätze des Modells), Feldliste `id, name, mimetype, file_size, create_date`,
+# NIE `datas` (der Inhalt kommt nie zurück), `limit: 50`, `offset`.
 #
 # FEHLER: Odoos Fehlerobjekt trägt im Feld `debug` einen vollständigen
 # Python-Traceback samt Server-Pfaden. Er erreicht den Agenten nicht — die
@@ -242,21 +305,35 @@ name: odoo
 # Fassung dieser Vorlage — siehe demo-erp.yaml für die Bedeutung.
 # 2.0.0: zwei neue optionale Parameter (create_task.description,
 # search_partners.parent_id). Ein neuer Parameter ist für den Flächen-Wächter
-# `major` (Flächen-Wächter: neuer Parameter — das Schema setzt additionalProperties:
+# `major` (surface.go, DimParamAdded — das Schema setzt additionalProperties:
 # false, derselbe Aufruf wäre vorher abgewiesen worden). Mit derselben Fassung
-# tragen die drei Schreibwerkzeuge den Kernsatz heute (nur Beschreibung).
+# tragen die drei Schreibwerkzeuge den Kernsatz (nur Beschreibung).
 # 3.0.0: drei neue Werkzeuge (Chatter) — DimToolAdded, `major`;
-# das Schreibwerkzeug add_task_note trägt den Kernsatz heute.
+# das Schreibwerkzeug add_task_note trägt den Kernsatz.
 # 4.0.0: zwei neue Werkzeuge (count_leads, add_lead_note) und der
 # Tagesdeckel `daily_cap: 50` an set_lead_stage — DimToolAdded und DimDailyCap,
-# `major`; add_lead_note trägt den Kernsatz heute.
+# `major`; add_lead_note trägt den Kernsatz.
 # 4.0.1: `redact_params` führt `q` und `name` wieder — eine Erweiterung
 # der Redaktion ist für den Flächen-Wächter ein Fix (PATCH).
 # 5.0.0: fünf neue Schreibwerkzeuge (create_partner,
 # update_partner, create_lead, update_lead, add_lead_comment) — DimToolAdded,
 # `major`; alle tragen den Kernsatz und den Tagesdeckel `daily_cap: 50`,
-# `redact_params` wächst um die Personenfelder.
-version: "5.0.0"
+# `redact_params` wächst um die Personenfelder (N3).
+# 6.0.0: `format: date` an consent_date (create_partner, update_partner) —
+# ein gesetztes format ändert, was die Runtime annimmt; der Flächen-Wächter wertet
+# es wie enum als DimParamFormat, `major`.
+# 7.0.0: elf neue Werkzeuge (search_users, search_milestones,
+# create_project, create_milestone, update_milestone und die Anhänge attach_to_lead,
+# attach_to_partner, attach_to_task, list_lead_attachments, list_partner_attachments,
+# list_task_attachments) und je ein neuer optionaler
+# Parameter `milestone_id` an search_tasks und create_task — DimToolAdded und
+# DimParamAdded, `major`; die sechs neuen Schreibwerkzeuge tragen den Kernsatz
+# und `daily_cap: 50`, die drei attach_*-Werkzeuge die Datei-Marke `body_json_file`.
+# Dazu nur Beschreibungen: `user_id` von create_lead und
+# update_lead verweist auf search_users statt search_employees, search_contracts
+# nennt `avv` unter contract_type. `redact_params` bleibt unverändert (`name` und
+# `q` decken die neuen Freitextfelder).
+version: "7.0.0"
 description: >
   Odoo 19 via the JSON-2 API: search contacts, CRM leads and stages, projects,
   tasks, timesheet lines, contracts and employees; read the internal notes of a
@@ -266,8 +343,11 @@ description: >
   with a fixed text to a lead (separate integration with an internal Odoo user)
   and move a lead to another stage; create and change contacts and CRM leads and
   add a free-text internal note to a lead (separate integration with an internal
-  Odoo user). Every search returns at most 50 records per call and pages with
-  offset.
+  Odoo user); find internal Odoo users (the owner of a lead); read project
+  milestones (sprints) and create projects, milestones and tasks per milestone;
+  attach a file (base64, up to 5 MiB) to a lead, contact or task and list the
+  attachments of a record.
+  Every search returns at most 50 records per call and pages with offset.
 # PLATZHALTER — durch die eigene Odoo-Adresse ersetzen (https://…; im selben
 # Docker-Netz auch http://<dienstname>:8069, siehe Anleitung).
 base_url: https://mycompany.example.com
@@ -516,10 +596,11 @@ tools:
     description: >
       Searches project tasks (model project.task). Returns per task: id, name,
       project_id, stage_id, state, user_ids (assignees), partner_id,
-      date_deadline, allocated_hours and effective_hours (hours logged so far).
-      Use the id as task_id in search_timesheets and log_hours. All filters are
-      optional and combined with AND. At most 50 per call; page with offset.
-      Read-only.
+      date_deadline, allocated_hours, effective_hours (hours logged so far) and
+      milestone_id (the sprint, as [id, "Name"] or false). Use the id as task_id
+      in search_timesheets and log_hours. All filters are optional and combined
+      with AND; milestone_id comes from search_milestones. At most 50 per call;
+      page with offset. Read-only.
     params:
       - name: project_id
         description: Optional. Project id from search_projects.
@@ -529,6 +610,9 @@ tools:
         type: string
       - name: partner_id
         description: Optional. Customer contact id from search_partners.
+        type: integer
+      - name: milestone_id
+        description: Optional. Milestone (sprint) id from search_milestones.
         type: integer
       - name: offset
         description: Optional. Number of records to skip (paging, steps of 50).
@@ -543,7 +627,70 @@ tools:
           - ["project_id", "=", "{project_id}"]
           - ["name", "ilike", "{q}"]
           - ["partner_id", "=", "{partner_id}"]
-        fields: ["id", "name", "project_id", "stage_id", "state", "user_ids", "partner_id", "date_deadline", "allocated_hours", "effective_hours"]
+          - ["milestone_id", "=", "{milestone_id}"]
+        fields: ["id", "name", "project_id", "stage_id", "state", "user_ids", "partner_id", "date_deadline", "allocated_hours", "effective_hours", "milestone_id"]
+        limit: 50
+        offset: "{offset}"
+
+  - name: search_milestones
+    description: >
+      Searches the milestones of ONE project (model project.milestone). A
+      milestone is a sprint of the project. Returns per milestone: id, name,
+      deadline (YYYY-MM-DD, false = none), is_reached (true = sprint reached)
+      and project_id. The project_id from search_projects is required. Use the
+      id as milestone_id in search_tasks, create_task and update_milestone.
+      is_reached is an optional filter. At most 50 per call; page with offset.
+      Read-only.
+    params:
+      - name: project_id
+        description: Required. Project id from search_projects.
+        type: integer
+        required: true
+      - name: is_reached
+        description: Optional. true = only reached milestones, false = only open ones.
+        type: boolean
+      - name: offset
+        description: Optional. Number of records to skip (paging, steps of 50).
+        type: integer
+    request:
+      method: POST
+      path: /json/2/project.milestone/search_read
+      encoding: json
+      read_via_post: true
+      body_json:
+        domain:
+          - ["project_id", "=", "{project_id}"]
+          - ["is_reached", "=", "{is_reached}"]
+        fields: ["id", "name", "deadline", "is_reached", "project_id"]
+        limit: 50
+        offset: "{offset}"
+
+  - name: search_users
+    description: >
+      Searches internal Odoo users (model res.users), for example to find the
+      owner (salesperson) of a lead. Returns per user: id and name. Customers
+      with a portal login are not listed. Use the id as user_id in create_lead
+      and update_lead; a user does not need an employee record (search_employees
+      finds only users that have one). q is an optional filter. At most 50 per
+      call; page with offset. Read-only.
+    params:
+      - name: q
+        description: Optional. Part of the user name, case-insensitive.
+        type: string
+      - name: offset
+        description: Optional. Number of records to skip (paging, steps of 50).
+        type: integer
+    request:
+      method: POST
+      path: /json/2/res.users/search_read
+      encoding: json
+      read_via_post: true
+      body_json:
+        # Feste Bedingung ohne Platzhalter: nur interne Nutzer.
+        domain:
+          - ["share", "=", false]
+          - ["name", "ilike", "{q}"]
+        fields: ["id", "name"]
         limit: 50
         offset: "{offset}"
 
@@ -589,7 +736,7 @@ tools:
   - name: search_contracts
     description: >
       Searches customer contracts (model jnpt.contract). Returns per contract:
-      id, name, contract_type (service, subscription, support, nda, other),
+      id, name, contract_type (service, subscription, support, nda, avv, other),
       state, partner_id, project_id, date_start, date_end (false = open-ended)
       and notice_deadline (last day to give notice before date_end). The
       contract document itself is never returned. All filters are optional and
@@ -706,8 +853,9 @@ tools:
     description: >
       Creates ONE task in a project (project.task) and returns the new id as a
       list, e.g. [32]. Sets project, name, customer, deadline and an optional
-      description (plain text, keep it short, e.g. a call note). Assigning
-      people, tags or stages is done in Odoo itself. Writes to Odoo.
+      description (plain text, keep it short, e.g. a call note) and an optional
+      milestone_id (the sprint, from search_milestones). Assigning people, tags or
+      stages is done in Odoo itself. Writes to Odoo.
       This is a WRITE action. It is annotated as such, so your client may ask
       the user; JanuaPort itself never asks. It needs the tool-exact
       permission "odoo:create_task".
@@ -729,6 +877,9 @@ tools:
       - name: description
         description: Optional. Description of the task as plain text; keep it short (a few sentences).
         type: string
+      - name: milestone_id
+        description: Optional. Milestone (sprint) id from search_milestones; the milestone belongs to the same project.
+        type: integer
     write: true
     request:
       method: POST
@@ -741,6 +892,120 @@ tools:
             partner_id: "{partner_id}"
             date_deadline: "{date_deadline}"
             description: "{description}"
+            milestone_id: "{milestone_id}"
+
+  - name: create_project
+    description: >
+      Creates ONE project (project.project) for a customer and returns the new
+      id as a list, e.g. [12]. Sets name and customer; milestones are switched
+      on for the project, so sprints can be added with create_milestone. Call
+      search_projects first: Odoo does not check for duplicates. Take the
+      customer from search_partners. Assigning people, stages or dates is done
+      in Odoo itself. The reply is only the new id. Writes to Odoo. The tool
+      accepts up to 50 calls per day (UTC); further calls are declined until the
+      next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:create_project".
+    params:
+      - name: name
+        description: Required. Name of the project.
+        type: string
+        required: true
+      - name: partner_id
+        description: Required. Customer contact id from search_partners.
+        type: integer
+        required: true
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/project.project/create
+      encoding: json
+      body_json:
+        vals_list:
+          - name: "{name}"
+            partner_id: "{partner_id}"
+            # Konstante, kein Parameter: Sprints sind Meilensteine.
+            allow_milestones: true
+
+  - name: create_milestone
+    description: >
+      Creates ONE milestone, i.e. a sprint, in a project (project.milestone) and
+      returns the new id as a list, e.g. [7]. Sets project, name and an optional
+      deadline (YYYY-MM-DD). The project needs milestones switched on;
+      create_project does that. Attach tasks to the sprint with create_task
+      (milestone_id). A new milestone is not reached; mark it with
+      update_milestone. The reply is only the new id. Writes to Odoo. The tool
+      accepts up to 50 calls per day (UTC); further calls are declined until the
+      next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:create_milestone".
+    params:
+      - name: project_id
+        description: Required. Project id from search_projects.
+        type: integer
+        required: true
+      - name: name
+        description: Required. Name of the milestone, e.g. "Sprint 1".
+        type: string
+        required: true
+      - name: deadline
+        description: Optional. Due date of the milestone, format YYYY-MM-DD.
+        type: string
+        format: date
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/project.milestone/create
+      encoding: json
+      body_json:
+        vals_list:
+          - project_id: "{project_id}"
+            name: "{name}"
+            deadline: "{deadline}"
+
+  - name: update_milestone
+    description: >
+      Changes ONE milestone (sprint, project.milestone) and returns true. Only
+      the fields you pass are written; a field you leave out stays unchanged,
+      and a value cannot be cleared here. Pass at least one field. Find the
+      milestone with search_milestones and use its id as milestone_id.
+      is_reached = true marks the sprint as reached. Writes to Odoo. The tool
+      accepts up to 50 calls per day (UTC); further calls are declined until the
+      next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:update_milestone".
+    params:
+      - name: milestone_id
+        description: Required. Milestone id from search_milestones.
+        type: integer
+        required: true
+      - name: name
+        description: Optional. New name of the milestone.
+        type: string
+      - name: deadline
+        description: Optional. New due date of the milestone, format YYYY-MM-DD.
+        type: string
+        format: date
+      - name: is_reached
+        description: Optional. true = the sprint is reached, false = it is open again.
+        type: boolean
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/project.milestone/write
+      encoding: json
+      body_json:
+        ids: ["{milestone_id}"]
+        vals:
+          name: "{name}"
+          deadline: "{deadline}"
+          is_reached: "{is_reached}"
 
   - name: set_lead_stage
     description: >
@@ -976,8 +1241,9 @@ tools:
         description: Optional. Where the data comes from, as plain text (e.g. the source of a business card). Works only with the module jnpt_backoffice.
         type: string
       - name: consent_date
-        description: Optional. Day of the consent, format YYYY-MM-DD. Required with legal_basis consent; works only with the module jnpt_backoffice.
+        description: Optional. Day of the consent, exactly YYYY-MM-DD (a valid calendar day; anything else is declined before the call). Required with legal_basis consent; works only with the module jnpt_backoffice.
         type: string
+        format: date
       - name: consent_proof
         description: Optional. Proof of the consent as plain text (where and when it was given). Required with legal_basis consent; works only with the module jnpt_backoffice.
         type: string
@@ -1063,8 +1329,9 @@ tools:
         description: Optional. Where the data comes from, as plain text. Works only with the module jnpt_backoffice.
         type: string
       - name: consent_date
-        description: Optional. Day of the consent, format YYYY-MM-DD. Required with legal_basis consent; works only with the module jnpt_backoffice.
+        description: Optional. Day of the consent, exactly YYYY-MM-DD (a valid calendar day; anything else is declined before the call). Required with legal_basis consent; works only with the module jnpt_backoffice.
         type: string
+        format: date
       - name: consent_proof
         description: Optional. Proof of the consent as plain text (where and when it was given). Required with legal_basis consent; works only with the module jnpt_backoffice.
         type: string
@@ -1097,8 +1364,8 @@ tools:
       [41]. Call search_leads first: Odoo does not check for duplicates. Always
       set user_id and team_id: without user_id the bot user becomes the owner of
       the lead, and without team_id Odoo picks a team itself. Take user_id from
-      search_employees (its field user_id, not the employee id); the owner gets
-      no e-mail about the assignment. The stage is chosen by Odoo and cannot be
+      search_users (its field id); the owner gets no e-mail about the
+      assignment. The stage is chosen by Odoo and cannot be
       set here; use set_lead_stage afterwards. The reply is only the new id.
       Writes to Odoo. Needs a separate integration with an internal Odoo user;
       with the bot of the other tools (not an internal user) it fails with HTTP
@@ -1116,7 +1383,7 @@ tools:
         description: Optional. Contact id from search_partners.
         type: integer
       - name: user_id
-        description: Optional, but recommended. Odoo user id of the owner (salesperson), from search_employees, field user_id.
+        description: Optional, but recommended. Odoo user id of the owner (salesperson), from search_users, field id.
         type: integer
       - name: team_id
         description: Optional, but recommended. Sales team id, as in count_leads.
@@ -1196,7 +1463,7 @@ tools:
         description: Optional. Contact id from search_partners.
         type: integer
       - name: user_id
-        description: Optional. Odoo user id of the new owner (salesperson), from search_employees, field user_id.
+        description: Optional. Odoo user id of the new owner (salesperson), from search_users, field id.
         type: integer
       - name: team_id
         description: Optional. Sales team id, as in count_leads.
@@ -1285,3 +1552,258 @@ tools:
         body: "{body}"
         message_type: comment
         subtype_xmlid: mail.mt_note
+
+  - name: attach_to_lead
+    description: >
+      Attaches ONE file to a CRM lead (crm.lead) and returns the new attachment id as a
+      list, e.g. [501]. The file travels as base64 text in datas (standard
+      alphabet, padding, at most 5 MiB decoded); the gateway checks it before
+      anything is sent to Odoo. name is the file name with its extension.
+      mimetype is your statement about the file type and is taken as given;
+      choose one of the listed types. Find the lead with search_leads. list_lead_attachments shows what
+      is already attached; Odoo does not check for duplicates. An assistant that sees an
+      uploaded file only as text and has no file bytes cannot supply base64 and
+      cannot use this tool. No existing attachment is changed or deleted. The
+      reply is only the new id. Writes to Odoo. The Odoo user of the integration
+      needs write access to the record. The tool accepts up to 50 calls per day
+      (UTC); further calls are declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:attach_to_lead".
+    params:
+      - name: lead_id
+        description: Required. Lead id from search_leads or count_leads.
+        type: integer
+        required: true
+      - name: name
+        description: Required. File name with its extension, e.g. Angebot.pdf.
+        type: string
+        required: true
+      - name: mimetype
+        description: Required. Type of the file, one of the listed values.
+        type: string
+        required: true
+        enum:
+          - application/pdf
+          - image/png
+          - image/jpeg
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+          - text/plain
+          - text/csv
+      - name: datas
+        description: Required. The file content as base64 text (standard alphabet with padding); at most 5 MiB decoded.
+        type: string
+        required: true
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/ir.attachment/create
+      encoding: json
+      body_json_file: datas
+      body_json:
+        vals_list:
+          - res_model: crm.lead
+            res_id: "{lead_id}"
+            name: "{name}"
+            mimetype: "{mimetype}"
+            datas: "{datas}"
+
+  - name: attach_to_partner
+    description: >
+      Attaches ONE file to a contact (res.partner) and returns the new attachment id as a
+      list, e.g. [501]. The file travels as base64 text in datas (standard
+      alphabet, padding, at most 5 MiB decoded); the gateway checks it before
+      anything is sent to Odoo. name is the file name with its extension.
+      mimetype is your statement about the file type and is taken as given;
+      choose one of the listed types. Find the contact with search_partners. list_partner_attachments shows what
+      is already attached; Odoo does not check for duplicates. An assistant that sees an
+      uploaded file only as text and has no file bytes cannot supply base64 and
+      cannot use this tool. No existing attachment is changed or deleted. The
+      reply is only the new id. Writes to Odoo. The Odoo user of the integration
+      needs write access to the record. The tool accepts up to 50 calls per day
+      (UTC); further calls are declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:attach_to_partner".
+    params:
+      - name: partner_id
+        description: Required. Contact id from search_partners.
+        type: integer
+        required: true
+      - name: name
+        description: Required. File name with its extension, e.g. Angebot.pdf.
+        type: string
+        required: true
+      - name: mimetype
+        description: Required. Type of the file, one of the listed values.
+        type: string
+        required: true
+        enum:
+          - application/pdf
+          - image/png
+          - image/jpeg
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+          - text/plain
+          - text/csv
+      - name: datas
+        description: Required. The file content as base64 text (standard alphabet with padding); at most 5 MiB decoded.
+        type: string
+        required: true
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/ir.attachment/create
+      encoding: json
+      body_json_file: datas
+      body_json:
+        vals_list:
+          - res_model: res.partner
+            res_id: "{partner_id}"
+            name: "{name}"
+            mimetype: "{mimetype}"
+            datas: "{datas}"
+
+  - name: attach_to_task
+    description: >
+      Attaches ONE file to a task (project.task) and returns the new attachment id as a
+      list, e.g. [501]. The file travels as base64 text in datas (standard
+      alphabet, padding, at most 5 MiB decoded); the gateway checks it before
+      anything is sent to Odoo. name is the file name with its extension.
+      mimetype is your statement about the file type and is taken as given;
+      choose one of the listed types. Find the task with search_tasks. list_task_attachments shows what
+      is already attached; Odoo does not check for duplicates. An assistant that sees an
+      uploaded file only as text and has no file bytes cannot supply base64 and
+      cannot use this tool. No existing attachment is changed or deleted. The
+      reply is only the new id. Writes to Odoo. The Odoo user of the integration
+      needs write access to the record. The tool accepts up to 50 calls per day
+      (UTC); further calls are declined until the next day.
+      This is a WRITE action. It is annotated as such, so your client may ask
+      the user; JanuaPort itself never asks. It needs the tool-exact
+      permission "odoo:attach_to_task".
+    params:
+      - name: task_id
+        description: Required. Task id from search_tasks.
+        type: integer
+        required: true
+      - name: name
+        description: Required. File name with its extension, e.g. Angebot.pdf.
+        type: string
+        required: true
+      - name: mimetype
+        description: Required. Type of the file, one of the listed values.
+        type: string
+        required: true
+        enum:
+          - application/pdf
+          - image/png
+          - image/jpeg
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+          - text/plain
+          - text/csv
+      - name: datas
+        description: Required. The file content as base64 text (standard alphabet with padding); at most 5 MiB decoded.
+        type: string
+        required: true
+    write: true
+    daily_cap: 50
+    request:
+      method: POST
+      path: /json/2/ir.attachment/create
+      encoding: json
+      body_json_file: datas
+      body_json:
+        vals_list:
+          - res_model: project.task
+            res_id: "{task_id}"
+            name: "{name}"
+            mimetype: "{mimetype}"
+            datas: "{datas}"
+
+  - name: list_lead_attachments
+    description: >
+      Lists the attachments of ONE lead (model ir.attachment). Returns per
+      attachment: id, name, mimetype, file_size (bytes) and create_date. It shows
+      the metadata, not the file content. Find the lead with search_leads. Use attach_to_lead
+      to add a file. At most 50 per call; if you get 50, call again with offset
+      50, 100, … to see more. Read-only.
+    params:
+      - name: lead_id
+        description: Required. Lead id from search_leads or count_leads.
+        type: integer
+        required: true
+      - name: offset
+        description: Optional. Number of records to skip (paging, steps of 50).
+        type: integer
+    request:
+      method: POST
+      path: /json/2/ir.attachment/search_read
+      encoding: json
+      read_via_post: true
+      body_json:
+        domain:
+          - ["res_model", "=", "crm.lead"]
+          - ["res_id", "=", "{lead_id}"]
+        fields: ["id", "name", "mimetype", "file_size", "create_date"]
+        limit: 50
+        offset: "{offset}"
+
+  - name: list_partner_attachments
+    description: >
+      Lists the attachments of ONE contact (model ir.attachment). Returns per
+      attachment: id, name, mimetype, file_size (bytes) and create_date. It shows
+      the metadata, not the file content. Find the contact with search_partners. Use attach_to_partner
+      to add a file. At most 50 per call; if you get 50, call again with offset
+      50, 100, … to see more. Read-only.
+    params:
+      - name: partner_id
+        description: Required. Contact id from search_partners.
+        type: integer
+        required: true
+      - name: offset
+        description: Optional. Number of records to skip (paging, steps of 50).
+        type: integer
+    request:
+      method: POST
+      path: /json/2/ir.attachment/search_read
+      encoding: json
+      read_via_post: true
+      body_json:
+        domain:
+          - ["res_model", "=", "res.partner"]
+          - ["res_id", "=", "{partner_id}"]
+        fields: ["id", "name", "mimetype", "file_size", "create_date"]
+        limit: 50
+        offset: "{offset}"
+
+  - name: list_task_attachments
+    description: >
+      Lists the attachments of ONE task (model ir.attachment). Returns per
+      attachment: id, name, mimetype, file_size (bytes) and create_date. It shows
+      the metadata, not the file content. Find the task with search_tasks. Use attach_to_task
+      to add a file. At most 50 per call; if you get 50, call again with offset
+      50, 100, … to see more. Read-only.
+    params:
+      - name: task_id
+        description: Required. Task id from search_tasks.
+        type: integer
+        required: true
+      - name: offset
+        description: Optional. Number of records to skip (paging, steps of 50).
+        type: integer
+    request:
+      method: POST
+      path: /json/2/ir.attachment/search_read
+      encoding: json
+      read_via_post: true
+      body_json:
+        domain:
+          - ["res_model", "=", "project.task"]
+          - ["res_id", "=", "{task_id}"]
+        fields: ["id", "name", "mimetype", "file_size", "create_date"]
+        limit: 50
+        offset: "{offset}"

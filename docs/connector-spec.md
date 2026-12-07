@@ -55,6 +55,7 @@ tools:
         description: Start date (inclusive), format YYYY-MM-DD.
         type: string
         required: true
+        format: date                # optional: genau YYYY-MM-DD mit gültigem Tag, sonst Absage vor dem Request
       - name: status
         description: Optional status filter.
         type: string
@@ -1142,6 +1143,95 @@ tools:
 - Werte, die JSON nicht kennt, werden abgelehnt. Praktischer Stolperstein:
   **Datumsangaben in Anführungszeichen setzen** (`"2026-01-31"`) — unquotiert
   liest YAML sie als Zeitstempel.
+
+### Datei im JSON-Body (`body_json_file`)
+
+Manche APIs nehmen Dateien nicht als multipart, sondern **als base64-Wert in
+einem JSON-Feld** — Odoo legt einen Anhang mit `ir.attachment/create` und dem
+Feld `datas` an. Auch dann ist der Inhalt eine Datei und kein gewöhnlicher
+Text: Er wird geprüft, nie wiederholt und nie protokolliert. Dafür gibt es eine
+Marke am Request:
+
+```yaml
+- name: attach_file
+  write: true
+  params:
+    - { name: res_id, type: integer, required: true, description: "Record id." }
+    - { name: name,   type: string,  required: true, description: "File name." }
+    - { name: datas,  type: string,  required: true, description: "File content, base64." }
+  request:
+    method: POST
+    path: /json/2/ir.attachment/create
+    encoding: json
+    body_json_file: datas           # <- datas ist die Datei
+    body_json:
+      vals_list:
+        - { name: "{name}", res_id: "{res_id}", res_model: crm.lead, datas: "{datas}" }
+```
+
+**Warum diese Schreibweise:** Bei multipart ist die Datei ein eigenes Feld
+(`body[].file`) — im JSON-Baum gibt es kein „Feld", in dem eine Datei stehen
+könnte, nur Werte. Die Marke steht deshalb **neben** `body_json` und nennt den
+Parameter; sein `{platzhalter}` bleibt dort, wo er hingehört. Ein einziges
+Schlüsselwort, derselbe Parametername wie bei `body[].file: <param>`, nichts
+Neues zu lernen. Tiefer in den Baum (`file: true` am Blatt) zu greifen hieße,
+den Wertebaum um eine zweite Bedeutung zu erweitern.
+
+**Regeln (beim Laden, fail-closed):**
+
+- Nur mit `encoding: json` und `write: true` — ein lesender POST trägt keine Datei.
+- Der Parameter ist deklariert, `type: string` und `required: true` (sonst ginge
+  der Aufruf ohne Datei hinaus).
+- Sein Platzhalter steht **genau einmal** im `body_json`, und zwar als **ganzer
+  Wert** (`"{datas}"`). Eingebettet (`"data:...;base64,{datas}"`) hieße, die
+  geprüfte Datei verlässt das Format, das die Prüfung zusichert; zweimal hieße,
+  derselbe Inhalt geht doppelt hinaus.
+- Er steht **nicht im Pfad und nicht in der Query** — dort ginge die Datei durch
+  die URL und die Zugriffsprotokolle des Zielsystems.
+- Ein Werkzeug mit Datei-Parameter trägt **keine `freigabe`** (sie würde den
+  Inhalt in Vorschau und Beleg tragen), auch bei multipart nicht.
+
+**Laufzeit:** Dieselbe Prüfung wie bei multipart, **vor** jedem Request: gültiges
+base64, höchstens **5 MiB nach dem Dekodieren**; ein Fehler ist ein
+Argument-Fehler ohne Request und ohne den Wert in der Meldung. In den Body geht
+die **kanonische Neukodierung** der geprüften Bytes (Zeilenumbrüche einer
+umbrochenen Eingabe fallen weg). **Keine Retries.** Ins Audit-Detail kommt eine
+Quittung: Parametername, Größe und SHA-256 der gesendeten (dekodierten) Bytes —
+nie der Inhalt. Der Parameter ist wie bei multipart automatisch redigiert.
+
+**Spiegelt das Zielsystem den Request zurück,** schwärzt die Runtime den Inhalt
+(base64, auch mit maskiertem `/`, und bei Textdateien der Klartext, auch JSON-maskiert mit `\n`, `\"` und `\/`) in der Antwort,
+**bevor** Projektion, Fehlertext, Ergebnis und Audit sie sehen. Ehrliche Grenze:
+Eine Umkodierung durch das Zielsystem (anderes Alphabet, Unicode-Escapes, zerlegt, komprimiert)
+erkennt ein Textvergleich nicht; der Tool-Pfad legt den Antwort-Body nie in einen
+Fehler, die Projektion lässt nur gewählte Felder durch.
+
+Eine Änderung der Marke (setzen, ändern, entfernen) ist für den Flächen-Wächter
+**major** („Datei-Parameter geändert").
+
+### Datei aus einer Ablage statt base64 (`<param>_ablage`, `<param>_datei`)
+
+Zu jedem Datei-Parameter `<p>` (multipart `body[].file` **und** `body_json_file`)
+bekommt der Agent zwei Parameter, die **nicht in der Spec stehen**: `<p>_ablage`
+(Name einer Ablage) und `<p>_datei` (schlichter Dateiname darin). Nennt er beide
+und lässt `<p>` weg, liest das Gateway die Datei selbst und setzt sie als base64 in
+`<p>` — der Aufruf läuft danach unverändert durch Prüfung, Request, Quittung und
+Redaction. Damit braucht auch eine KI ohne Bytes-Zugriff einen Upload.
+
+- **Namen sind reserviert.** Ein deklarierter Parameter namens `<p>_ablage` oder
+  `<p>_datei` ist ein **Ladefehler** (beide Encodings, eine Prüfung).
+- **Der Agent sieht es im Schema und in der Beschreibung.** `<p>` ist dort keine
+  Pflicht mehr (die Runtime prüft ihn nach dem Füllen); jede Werkzeug-Beschreibung
+  trägt einen Satz, dass `<p>_ablage` + `<p>_datei` statt base64 gehen.
+- **Bedingungen:** Das Recht des Aufrufers an `<ablage>_get_file`, dieselbe
+  Ablage-Eigentümerschaft wie der Connector, keine Pseudonymisierung der Ablage,
+  höchstens 5 MiB und `max_file_bytes`. Alles andere ist **eine** feste Absage ohne
+  Namen (`argument_error`).
+- **Keine Freigabe daneben.** Ein Werkzeug mit Datei-Parameter trägt keine
+  `freigabe` (Ladefehler wie bisher), auch wenn die Datei aus einer Ablage käme.
+- **Audit:** `<p>_ablage` steht wie ein normales Argument, `<p>_datei` ist immer
+  geschwärzt; das Detail nennt die Ablage und die Quittung, und ein Lese-Ereignis
+  steht auf der Achse von `get_file`.
 
 ### Weggelassene Werte (optionale Parameter)
 

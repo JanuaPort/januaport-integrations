@@ -1,12 +1,12 @@
 # Odoo anbinden
 
-Einrichtungsanleitung für die Vorlage `odoo`: Kontakte, CRM-Leads, Projekte, Aufgaben, Stundenzettel und interne Notizen einer Odoo-19-Instanz über die JSON-2-Schnittstelle lesen und eng umrissen schreiben (auch Kontakte und Leads anlegen und ändern), mit eigenen Bot-Benutzern, die nur die Rechte der Werkzeuge haben.
+Einrichtungsanleitung für die Vorlage `odoo`: Kontakte, CRM-Leads, Projekte, Aufgaben, Stundenzettel und interne Notizen einer Odoo-19-Instanz über die JSON-2-Schnittstelle lesen und eng umrissen schreiben (auch Kontakte und Leads anlegen und ändern, Projekte mit Sprints anlegen und Dateien anhängen), mit eigenen Bot-Benutzern, die nur die Rechte der Werkzeuge haben.
 
 ## Voraussetzungen auf der Gegenseite
 
 - **Odoo 19 (Community oder Enterprise);** frühere Fassungen kennen JSON-2 nicht.
 - **Auf Odoo Online nur im Tarif „Custom".** Laut Odoo-Doku ist der Datenzugriff über die externe API nur in Custom-Tarifen möglich, nicht bei „One App Free" und „Standard"; vor jeder Zusage klären. Für selbst gehostete Instanzen nennt die Doku keine Einschränkung.
-- **Die Vorlage deckt CRM, Projekte und Stammdaten ab, nicht den Verkauf.** Sie arbeitet auf Kontakten (`res.partner`), Leads (`crm.lead`) samt Stufen, Teams und Herkunft, Projekten und Aufgaben, Stundenzetteln, Mitarbeitenden (`hr.employee.public`) und Chatter-Notizen (`mail.message`). **Angebote und Aufträge (`sale.order`), Rechnungen, Lager und Einkauf kann sie weder lesen noch schreiben.** `search_contracts` liest `jnpt.contract`, ein eigenes Modell aus `jnpt_backoffice`; ohne dieses Modul gehört das Werkzeug bei der Anlage weggelassen.
+- **Die Vorlage deckt CRM, Projekte und Stammdaten ab, nicht den Verkauf.** Sie arbeitet auf Kontakten (`res.partner`), Leads (`crm.lead`) samt Stufen, Teams und Herkunft, Projekten und Aufgaben, Stundenzetteln, Mitarbeitenden (`hr.employee.public`), internen Benutzern (`res.users`, nur `id` und `name`), Projekt-Meilensteinen (`project.milestone`, ein Sprint), Anhängen (`ir.attachment` an Lead, Kontakt und Aufgabe) und Chatter-Notizen (`mail.message`). **Angebote und Aufträge (`sale.order`), Rechnungen, Lager und Einkauf kann sie weder lesen noch schreiben.** `search_contracts` liest `jnpt.contract`, ein eigenes Modell aus `jnpt_backoffice`; ohne dieses Modul gehört das Werkzeug bei der Anlage weggelassen.
 - **Ein Administrator der Instanz,** der Benutzer, Rechtegruppen und API-Schlüssel anlegen darf.
 - **Der Datenschutz ist geklärt.** Kontakte, Mitarbeiternamen und Stundentexte sind personenbezogen. Der Betreiber ist Verantwortlicher, JanuaPort bewertet das nicht für ihn.
 - **Eine laufende JanuaPort-Anlage** mit Admin-MCP, in der die Vorlage im Katalog steht (`admin_list_catalog`).
@@ -16,6 +16,7 @@ Einrichtungsanleitung für die Vorlage `odoo`: Kontakte, CRM-Leads, Projekte, Au
 1. **Eine eigene Rechtegruppe und ein Bot-Benutzer ohne Passwort** (keine Anmeldung über die Oberfläche; die Odoo-Doku empfiehlt einen eigenen Benutzer für Integrationen). Die Gruppe erlaubt nur:
    - **Lesen:** Kontakte, Leads samt Stufen, Teams und Herkunft (`crm.*`, `utm.*`), Projekte, Aufgaben, Stundenzettel, `hr.employee.public`, `jnpt.contract` (falls vorhanden) und die Hilfsmodelle, die Odoo mitliest.
    - **Anlegen:** Stundenzettel (`log_hours`) und Aufgaben (`create_task`).
+   - **Ab 7.0.0:** Projekte und Meilensteine anlegen, Meilensteine ändern (Rechtegruppe Projekt/Nutzer), `res.users` lesen sowie Anhänge an Lead, Kontakt und Aufgabe anlegen und lesen. **Welcher der beiden Benutzer diese Rechte braucht, ist noch nicht live gemessen;** vergeben Sie die neuen Werkzeuge nur der Integration, deren Benutzer die Prüfung unten bestanden hat.
    - **Schreiben:** `crm.lead`, **nur das Feld `stage_id`** (`set_lead_stage`).
    - **Löschen: nirgends.** Der Bot hat keinen Mitarbeiter-Datensatz; deshalb verlangt `log_hours` die `employee_id`.
 2. **Ein zweiter, interner Benutzer** für die vier Chatter-Werkzeuge und die fünf Kontakt- und Lead-Werkzeuge (`create_partner`, `update_partner`, `create_lead`, `update_lead`, `add_lead_comment`). Odoo zeigt interne Notizen nur internen Benutzern; dem Bot aus Punkt 1 verweigert es `mail.message` mit 403. Dieser Bot gehört in eine **zweite Integration** aus derselben Vorlage (Name `odoo-chatter`, eigenes Credential `odoo-chatter`), deren Token nur diese Werkzeuge bekommt. Seine Gruppe `group_jnpt_connector_chatter` (Modul `jnpt_backoffice`) darf an `res.partner` und `crm.lead` lesen, anlegen und ändern, **nie löschen**, und nur die Felder der Werkzeuge schreiben; ohne `sales_team.group_sale_salesman`. Bei Enterprise und Online ist ein interner Benutzer ein lizenzpflichtiger Platz.
@@ -30,12 +31,16 @@ Einrichtungsanleitung für die Vorlage `odoo`: Kontakte, CRM-Leads, Projekte, Au
    | `list_task_notes`, `list_partner_notes` | lesend | nur Chatter-Integration |
    | `add_task_note`, `add_lead_note` | schreibend | nur Chatter-Integration |
    | `create_partner`, `update_partner`, `create_lead`, `update_lead`, `add_lead_comment` | schreibend | Kontakt, Lead, freie Lead-Notiz; nur Chatter-Integration |
+   | `search_users`, `search_milestones` | lesend | interne Benutzer (Besitzer eines Leads), Sprints eines Projekts (ab 7.0.0) |
+   | `create_project`, `create_milestone`, `update_milestone` | schreibend | Projekt je Kunde mit aktiven Meilensteinen, Sprint anlegen und als erreicht markieren (ab 7.0.0) |
+   | `list_lead_attachments`, `list_partner_attachments`, `list_task_attachments` | lesend | Anhänge eines Datensatzes, ohne Inhalt (ab 7.0.0) |
+   | `attach_to_lead`, `attach_to_partner`, `attach_to_task` | schreibend | eine Datei (base64 oder aus einer Ablage, höchstens 5 MiB) an einen Datensatz hängen (ab 7.0.0) |
 
    Jede Suche liefert höchstens 50 Datensätze (Notizen 20) und blättert mit `offset`; Filter laufen über IDs, nie über Namen. Jedes Schreibwerkzeug braucht sein **eigenes Recht** (`admin_set_team_scopes`).
 
 ## Welche Werte JanuaPort braucht
 
-Vorlagen: `odoo` (5.x)
+Vorlagen: `odoo` (7.x)
 
 | Wert | Geheim? | Woher | Wohin |
 |---|---|---|---|
@@ -53,6 +58,7 @@ Eine KI legt die Integration mit `admin_create_integration` an (Vorlage `odoo`, 
 1. `admin_check_connector` für die neue Integration. Die vierte Stufe ruft `check` auf; sie belegt, dass Adresse, Datenbank und Schlüssel stimmen.
 2. **Gegenproben direkt gegen Odoo:** Mit dem Bot-Schlüssel muss Löschen 403 liefern, ebenso `crm.lead/write` mit einem anderen Feld als `stage_id`. Mit dem Chatter-Schlüssel muss `unlink` an `res.partner` und `crm.lead` scheitern, ebenso `active` am Lead.
 3. `search_leads` und `search_timesheets` einmal mit Filter; bei der Chatter-Integration eine Notiz an einer Testaufgabe lesen und schreiben.
+3a. **Ab 7.0.0, je Integration getrennt:** `search_users` mit und ohne Suchtext (nur interne Benutzer), ein Testprojekt mit `create_project`, einen Sprint mit `create_milestone` und eine kleine PDF-Datei mit `attach_to_lead` an einen Test-Lead; danach `list_lead_attachments`. Antwortet ein Werkzeug mit 403, fehlt dem Benutzer dieser Integration das Recht: Werkzeug dort nicht vergeben. Mit dem Bot-Schlüssel muss `unlink` an `ir.attachment`, `project.project` und `project.milestone` scheitern.
 4. Erst danach vergibt der Mensch die Lese-Berechtigung und, getrennt, jede Schreibberechtigung (`admin_set_team_scopes`).
 
 | Meldung | Meist die Ursache |
@@ -62,13 +68,15 @@ Eine KI legt die Integration mit `admin_create_integration` an (Vorlage `odoo`, 
 | HTTP 422 | Odoo lehnt die Werte ab. |
 | HTTP 500 | Eine kaputte Abfrage, etwa eine Domäne mit fehlendem Zweig. |
 
-Stand: Live belegt sind die Werkzeuge bis zur Chatter-Fassung gegen Odoo 19 Community. `count_leads`, `add_lead_note` und die fünf Kontakt- und Lead-Werkzeuge sind gebaut und im Vertragstest belegt, **live nicht verifiziert**.
+Stand: Live belegt sind die Werkzeuge bis zur Chatter-Fassung sowie die fünf Kontakt- und Lead-Werkzeuge (02.12.2026) gegen Odoo 19 Community. `count_leads`, `add_lead_note` und die elf Werkzeuge aus 7.0.0 (Benutzer, Sprints, Anhänge) sind gebaut und im Vertragstest belegt, **live nicht verifiziert**.
 
 ## Grenzen und Datenschutz
 
 - **Kein Verkauf, kein Löschen, kein Archivieren, kein Versand.** Keine Aktionen, keine Mails; an Leads Stufe (`set_lead_stage`), Status-Notiz und freie Notiz (`add_lead_comment`, nur Text, ohne Empfänger).
-- **Kontakte und Leads (ab 5.0.0):** Jedes der fünf Werkzeuge hat eine feste Feldliste. Erst `search_partners` bzw. `search_leads` aufrufen: Odoo prüft keine Dubletten. Ein nicht gesetztes Feld bleibt unverändert, Leeren geht nicht. `update_partner` kennt `parent_id` und `is_company` nicht (sonst hinge ein Portal-Kunde unter einer fremden Firma); `email` und `street` ändert die KI nur auf ausdrückliche Anweisung, denn dorthin gehen Rechnungen. Es gibt kein `bank_ids`, `vat`, keine Werbesperre, kein `active`. `legal_basis` (enum), `data_source`, `consent_date` (nur YYYY-MM-DD; Zusatz bleibt im Audit lesbar), `consent_proof` wirken nur mit `jnpt_backoffice`; bei `consent` sind Datum und Nachweis Pflicht. JanuaPort prüft nicht, ob eine Rechtsgrundlage stimmt. `create_lead` immer mit `user_id` (aus `search_employees`) und `team_id`, sonst wird der Bot Verantwortlicher. Ein geleakter Schlüssel des internen Bots kann außerhalb von JanuaPort anlegen und ändern, nicht löschen.
+- **Kontakte und Leads (ab 5.0.0):** Jedes der fünf Werkzeuge hat eine feste Feldliste. Erst `search_partners` bzw. `search_leads` aufrufen: Odoo prüft keine Dubletten. Ein nicht gesetztes Feld bleibt unverändert, Leeren geht nicht. `update_partner` kennt `parent_id` und `is_company` nicht (sonst hinge ein Portal-Kunde unter einer fremden Firma); `email` und `street` ändert die KI nur auf ausdrückliche Anweisung, denn dorthin gehen Rechnungen. Es gibt kein `bank_ids`, `vat`, keine Werbesperre, kein `active`. `legal_basis` (enum), `data_source`, `consent_date` (genau YYYY-MM-DD, sonst Absage vor dem Request), `consent_proof` wirken nur mit `jnpt_backoffice`; bei `consent` sind Datum und Nachweis Pflicht. JanuaPort prüft nicht, ob eine Rechtsgrundlage stimmt. `create_lead` immer mit `user_id` (aus `search_users`) und `team_id`, sonst wird der Bot Verantwortlicher. Ein geleakter Schlüssel des internen Bots kann außerhalb von JanuaPort anlegen und ändern, nicht löschen.
 - **`add_lead_note` hat keinen Freitext:** Der Text ist „Status-Notiz (JanuaPort): <Grund>", der Grund ein `enum` (`antwort_extern`, `kein_bedarf`). **`set_lead_stage`, `add_lead_note` und die fünf neuen Werkzeuge haben einen Tagesdeckel von 50 Versuchen** je Integration und Werkzeug (UTC-Tag, im Speicher). Ein Stufenwechsel verschickt auf der geprüften Instanz keine Mail; bei einer anderen Instanz vorher prüfen, ob Automatisierungen daran hängen.
+- **Sprints (ab 7.0.0):** Ein Projekt je Kunde, ein Sprint ist ein Meilenstein mit Stichtag (`deadline`, genau YYYY-MM-DD); Aufgaben hängen über `milestone_id` daran. `search_milestones` verlangt immer `project_id`. Keine Angebote, keine Rechnungen, kein Löschen. `create_project`, `create_milestone` und `update_milestone` haben den Tagesdeckel von 50.
+- **Anhänge (ab 7.0.0):** an Lead, Kontakt und Aufgabe, nie an ein anderes Modell, nie öffentlich, nie als Link. Die Datei kommt als base64 (`datas`, höchstens 5 MiB, sonst Absage ohne Request) oder, für eine KI ohne Zugriff auf die Bytes, über eine Ablage (`datas_ablage` und `datas_datei`; der Aufrufer braucht dort das Leserecht). Im Audit stehen nur Größe und SHA-256, nie der Inhalt; der Dateiname ist redigiert. `mimetype` ist eine Auswahl (PDF, PNG, JPEG, DOCX, XLSX, Text, CSV) und die Angabe der KI, kein Beleg. Die Listen-Werkzeuge liefern nie den Inhalt. Kein Löschen oder Ändern eines Anhangs. Tagesdeckel 50 je attach-Werkzeug.
 - **`count_leads`** liefert Zahlen nach Team, Stufe, Herkunft, Kampagne und Zeitraum, auch archivierter Leads, ohne Personenfelder.
 - **Chatter:** nur interne Notizen, nur `id`, `date`, `body` (auf 2000 Zeichen gekürzt, Odoo-HTML), kein Autor, keine Mails; sie können Kundentext enthalten. Geschrieben wird nur ohne Empfänger.
 - **Personenbezug:** Kontakte, Mitarbeiternamen, Stundentexte, Notizen. Beschreibung, Notiztext, Suchtext, Namen und die Personenfelder der Kontakt- und Lead-Werkzeuge (E-Mail, Telefon, Anschrift, Nachweis) stehen in `redact_params`: Das Audit nennt die Feldnamen, die Werte nur redigiert. Die Pseudonymisierung ist nicht vorbelegt, ein Notiz-Scan findet keine Namen. Die Filter gelten nur durch JanuaPort: Wer den Schlüssel direkt gegen Odoo nutzt, kann als interner Benutzer den sichtbaren Chatter lesen und Nachrichten an Kunden senden.
