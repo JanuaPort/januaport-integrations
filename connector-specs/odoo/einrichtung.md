@@ -16,7 +16,7 @@ Einrichtungsanleitung für die Vorlage `odoo`: Kontakte, CRM-Leads, Projekte, Au
 1. **Eine eigene Rechtegruppe und ein Bot-Benutzer ohne Passwort** (keine Anmeldung über die Oberfläche; die Odoo-Doku empfiehlt einen eigenen Benutzer für Integrationen). Die Gruppe erlaubt nur:
    - **Lesen:** Kontakte, Leads samt Stufen, Teams und Herkunft (`crm.*`, `utm.*`), Projekte, Aufgaben, Stundenzettel, `hr.employee.public`, `jnpt.contract` (falls vorhanden) und die Hilfsmodelle, die Odoo mitliest.
    - **Anlegen:** Stundenzettel (`log_hours`) und Aufgaben (`create_task`).
-   - **Ab 7.0.0:** Projekte und Meilensteine anlegen, Meilensteine ändern (Rechtegruppe Projekt/Nutzer), `res.users` lesen sowie Anhänge an Lead, Kontakt und Aufgabe anlegen und lesen. **Welcher der beiden Benutzer diese Rechte braucht, ist noch nicht live gemessen;** vergeben Sie die neuen Werkzeuge nur der Integration, deren Benutzer die Prüfung unten bestanden hat.
+   - **Ab 7.0.0:** Projekte und Meilensteine anlegen, Meilensteine ändern (Rechtegruppe Projekt/Nutzer), `res.users` lesen sowie Anhänge an Lead, Kontakt und Aufgabe anlegen und lesen. **Live gemessen (07.12.2026):** Meilensteine und Anhänge gehören an die Integration mit dem internen Chatter-Benutzer; der Share-Benutzer bekommt dort 403. `search_users` geht mit beiden. `create_project` scheitert mit beiden Benutzern (403): Projekte legt ein Mensch in Odoo an und schaltet die Meilensteine ein, oder Sie geben dem Benutzer bewusst ein zusätzliches Projekt-Recht.
    - **Schreiben:** `crm.lead`, **nur das Feld `stage_id`** (`set_lead_stage`).
    - **Löschen: nirgends.** Der Bot hat keinen Mitarbeiter-Datensatz; deshalb verlangt `log_hours` die `employee_id`.
 2. **Ein zweiter, interner Benutzer** für die vier Chatter-Werkzeuge und die fünf Kontakt- und Lead-Werkzeuge (`create_partner`, `update_partner`, `create_lead`, `update_lead`, `add_lead_comment`). Odoo zeigt interne Notizen nur internen Benutzern; dem Bot aus Punkt 1 verweigert es `mail.message` mit 403. Dieser Bot gehört in eine **zweite Integration** aus derselben Vorlage (Name `odoo-chatter`, eigenes Credential `odoo-chatter`), deren Token nur diese Werkzeuge bekommt. Seine Gruppe `group_jnpt_connector_chatter` (Modul `jnpt_backoffice`) darf an `res.partner` und `crm.lead` lesen, anlegen und ändern, **nie löschen**, und nur die Felder der Werkzeuge schreiben; ohne `sales_team.group_sale_salesman`. Bei Enterprise und Online ist ein interner Benutzer ein lizenzpflichtiger Platz.
@@ -68,7 +68,7 @@ Eine KI legt die Integration mit `admin_create_integration` an (Vorlage `odoo`, 
 | HTTP 422 | Odoo lehnt die Werte ab. |
 | HTTP 500 | Eine kaputte Abfrage, etwa eine Domäne mit fehlendem Zweig. |
 
-Stand: Live belegt sind die Werkzeuge bis zur Chatter-Fassung sowie die fünf Kontakt- und Lead-Werkzeuge (02.12.2026) gegen Odoo 19 Community. `count_leads`, `add_lead_note` und die elf Werkzeuge aus 7.0.0 (Benutzer, Sprints, Anhänge) sind gebaut und im Vertragstest belegt, **live nicht verifiziert**.
+Stand: Live belegt sind die Werkzeuge bis zur Chatter-Fassung sowie die fünf Kontakt- und Lead-Werkzeuge (02.12.2026) gegen Odoo 19 Community. Aus 7.0.0 live belegt (07.12.2026, Chatter-Benutzer): `search_users`, `search_milestones`, die drei attach- und die drei Listen-Werkzeuge, der Weg über eine Ablage sowie die Absagen vor dem Request (Datum, base64, `mimetype`, Pflichtfelder). `create_project` scheitert mit beiden Testbenutzern an fehlenden Odoo-Rechten; `create_milestone` und `update_milestone` sind nur mit Recht, aber ohne Testprojekt geprüft. `count_leads` und `add_lead_note` sind im Vertragstest belegt, **live nicht verifiziert**.
 
 ## Grenzen und Datenschutz
 
@@ -89,4 +89,4 @@ Stand: Live belegt sind die Werkzeuge bis zur Chatter-Fassung sowie die fünf Ko
 - https://www.odoo.com/documentation/19.0/developer/reference/external_api.html
 - https://www.odoo.com/pricing
 
-Geprüft am: 2026-12-02
+Geprüft am: 2026-12-07
